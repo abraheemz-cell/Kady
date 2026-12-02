@@ -1,10 +1,108 @@
-:root { font-family: 'Tajawal', 'Noto Sans Arabic', Tahoma, sans-serif; color: #26382f; background: #f5f7f4; font-synthesis: none; text-rendering: optimizeLegibility; -webkit-font-smoothing: antialiased; -moz-osx-font-smoothing: grayscale; font-optical-sizing: auto; font-weight: 400; }
-* { box-sizing: border-box; }
-html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
-body { min-width: 320px; min-height: 100vh; margin: 0; overflow-x: hidden; }
-button, input, select, textarea { font-family: inherit; }
-button, input, select, textarea { -webkit-tap-highlight-color: transparent; }
-input, select, textarea { font-size: 16px; }
-#root { width: 100%; min-height: 100vh; margin: 0; text-align: right; }
-::selection { color: #fff; background: #42785b; }
-:focus-visible { outline: 2px solid #77a486; outline-offset: 2px; }
+:root {
+  --font-sans: 'IBM Plex Sans Arabic', 'Tajawal', 'Noto Sans Arabic', Tahoma, sans-serif;
+  --bg: #f4f6f4;
+  --surface: #ffffff;
+  --surface-subtle: #f8faf8;
+  --border: #dfe5e1;
+  --border-strong: #c8d3cc;
+  --text: #17251e;
+  --text-secondary: #3f5047;
+  --text-muted: #586960;
+  --emerald: #174e3d;
+  --emerald-hover: #113d30;
+  --emerald-soft: #e8f1ed;
+  --emerald-border: #bfd4ca;
+  --amber: #b45309;
+  --amber-soft: #fef3c7;
+  --blue: #1d4ed8;
+  --blue-soft: #dbeafe;
+  --danger: #b91c1c;
+  --danger-soft: #fee2e2;
+  --radius-sm: 8px;
+  --radius-md: 12px;
+  --radius-lg: 16px;
+  --shadow-sm: 0 1px 2px rgba(17, 36, 27, 0.05);
+  --shadow-lg: 0 16px 40px rgba(17, 36, 27, 0.14);
+
+  font-family: var(--font-sans);
+  font-size: 15px;
+  line-height: 1.55;
+  color: var(--text);
+  background: var(--bg);
+  font-synthesis: none;
+  text-rendering: optimizeLegibility;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html {
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+}
+
+body {
+  min-width: 320px;
+  min-height: 100vh;
+  margin: 0;
+  overflow-x: hidden;
+  background: var(--bg);
+  color: var(--text);
+}
+
+button,
+input,
+select,
+textarea {
+  font-family: inherit;
+  -webkit-tap-highlight-color: transparent;
+}
+
+input,
+select,
+textarea {
+  font-size: 15px;
+  color: var(--text);
+}
+
+h1,
+h2,
+h3,
+h4,
+p {
+  margin: 0;
+}
+
+#root {
+  width: 100%;
+  min-height: 100vh;
+  margin: 0;
+  text-align: right;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+::selection {
+  color: #ffffff;
+  background: var(--emerald);
+}
+
+:focus-visible {
+  outline: 2px solid #2b7a5e;
+  outline-offset: 2px;
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.spin {
+  animation: spin 1s linear infinite;
+}

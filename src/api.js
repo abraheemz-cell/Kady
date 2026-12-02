@@ -1,10 +1,10 @@
 import { Preferences } from '@capacitor/preferences'
-import { deleteLocalUser, getLocalBootstrapStatus, createLocalFirstAdmin, createLocalUser, listLocalUsers, loginLocal, logoutLocal, updateLocalUser } from './localAuth.js'
+import { deleteLocalUser, getLocalBootstrapStatus, createLocalFirstAdmin, createLocalUser, listLocalUsers, loginLocal, logoutLocal, restoreLocalSession, updateLocalUser } from './localAuth.js'
 import { getLocalValue, removeLocalValue, setLocalValue } from './localDatabase.js'
 
 const tokenKey = 'qadaa-api-session'
 const endpointKey = 'qadaa-server-endpoint'
-const defaultApiBase = (import.meta.env?.VITE_API_BASE_URL || '').replace(/\/$/, '')
+const defaultApiBase = (import.meta.env?.VITE_API_BASE_URL || '/api').replace(/\/$/, '')
 
 export function getServerEndpoint() {
   return getLocalValue(endpointKey) ?? defaultApiBase
@@ -85,8 +85,17 @@ export async function login(username, password) {
   return result
 }
 
+export async function loginWithGoogle(idToken) {
+  const result = await request('/auth/google', {
+    method: 'POST',
+    body: JSON.stringify({ idToken }),
+  })
+  await Preferences.set({ key: tokenKey, value: result.token })
+  return result
+}
+
 export async function restoreSession() {
-  if (isLocalMode()) return null
+  if (isLocalMode()) return restoreLocalSession()
   const { value: token } = await Preferences.get({ key: tokenKey })
   if (!token) return null
   try {
@@ -114,11 +123,11 @@ export function listUsers() {
   return request('/users')
 }
 
-export function createUser(username, password, role) {
-  if (isLocalMode()) return createLocalUser(username, password, role)
+export function createUser(username, password, role, permissions) {
+  if (isLocalMode()) return createLocalUser(username, password, role, permissions)
   return request('/users', {
     method: 'POST',
-    body: JSON.stringify({ username, password, role }),
+    body: JSON.stringify({ username, password, role, permissions }),
   })
 }
 

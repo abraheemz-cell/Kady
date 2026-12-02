@@ -20,6 +20,7 @@ db.exec(`
     password_hash TEXT NOT NULL,
     role TEXT NOT NULL CHECK (role IN ('admin', 'clerk', 'judge')),
     active INTEGER NOT NULL DEFAULT 1,
+    permissions_json TEXT,
     created_at TEXT NOT NULL
   );
 
@@ -101,12 +102,17 @@ if (usersSchema.includes("role IN ('clerk', 'judge')")) {
       active INTEGER NOT NULL DEFAULT 1,
       created_at TEXT NOT NULL
     );
-    INSERT INTO users_next SELECT id, username, password_salt, password_hash, role, active, created_at FROM users;
+    INSERT INTO users_next SELECT id, username, password_salt, password_hash, role, active, NULL, created_at FROM users;
     DROP TABLE users;
     ALTER TABLE users_next RENAME TO users;
     COMMIT;
     PRAGMA foreign_keys = ON;
   `)
+}
+
+const userColumns = db.prepare('PRAGMA table_info(users)').all().map((column) => column.name)
+if (!userColumns.includes('permissions_json')) {
+  db.exec('ALTER TABLE users ADD COLUMN permissions_json TEXT')
 }
 
 const initialState = {
@@ -220,27 +226,30 @@ function syncWorkspaceSettings(state, updatedAt) {
   }
 }
 
-export function createUserRecord({ id, username, passwordSalt, passwordHash, role }) {
+export function createUserRecord({ id, username, passwordSalt, passwordHash, role, permissions }) {
   db.prepare(`
-    INSERT INTO users (id, username, password_salt, password_hash, role, created_at)
-    VALUES (?, ?, ?, ?, ?, ?)
-  `).run(id, username, passwordSalt, passwordHash, role, new Date().toISOString())
+    INSERT INTO users (id, username, password_salt, password_hash, role, permissions_json, created_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?)
+  `).run(id, username, passwordSalt, passwordHash, role, permissions ? JSON.stringify(permissions) : null, new Date().toISOString())
 }
 
 export function findUserByUsername(username) {
-  return db.prepare('SELECT id, username, password_salt, password_hash, role, active FROM users WHERE username = ?').get(username)
+  return db.prepare('SELECT id, username, password_salt, password_hash, role, active, permissions_json FROM users WHERE username = ?').get(username)
 }
 
 export function listUsers() {
-  return db.prepare('SELECT id, username, role, active, created_at FROM users ORDER BY created_at ASC').all()
+  return db.prepare('SELECT id, username, role, active, permissions_json, created_at FROM users ORDER BY created_at ASC').all()
 }
 
-export function updateUserRecord(id, { role, active }) {
+export function updateUserRecord(id, { role, active, permissions }) {
   if (role !== undefined) {
     if (!['admin', 'clerk', 'judge'].includes(role)) throw new Error('الدور غير صالح.')
     db.prepare('UPDATE users SET role = ? WHERE id = ?').run(role, id)
   }
   if (active !== undefined) db.prepare('UPDATE users SET active = ? WHERE id = ?').run(active ? 1 : 0, id)
+  if (permissions !== undefined) {
+    db.prepare('UPDATE users SET permissions_json = ? WHERE id = ?').run(JSON.stringify(permissions), id)
+  }
 }
 
 export function deleteUserRecord(id) {
@@ -249,7 +258,7 @@ export function deleteUserRecord(id) {
 }
 
 export function findUserById(id) {
-  return db.prepare('SELECT id, username, role, active FROM users WHERE id = ?').get(id)
+  return db.prepare('SELECT id, username, role, active, permissions_json FROM users WHERE id = ?').get(id)
 }
 
 export function hasUsers() {
@@ -263,7 +272,7 @@ export function createSession(tokenHash, userId, expiresAt) {
 
 export function findSession(tokenHash) {
   return db.prepare(`
-    SELECT users.id, users.username, users.role
+    SELECT users.id, users.username, users.role, users.permissions_json
     FROM auth_sessions
     INNER JOIN users ON users.id = auth_sessions.user_id
     WHERE auth_sessions.token_hash = ? AND auth_sessions.expires_at > ? AND users.active = 1

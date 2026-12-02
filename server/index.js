@@ -5,14 +5,16 @@ import cors from 'cors'
 import express from 'express'
 import rateLimit from 'express-rate-limit'
 import helmet from 'helmet'
-import { authenticate, hashToken, provisionUser } from './auth.js'
-import { db, deleteSession, deleteUserRecord, expireOldSessions, findSession, findUserById, getWorkspaceState, hasUsers, listUsers, recordAudit, replaceWorkspaceState, updateUserRecord } from './db.js'
+import { authenticate, deleteSession, expireOldSessions, findSession, hashToken, provisionUser } from './auth.js'
+import { deleteUserRecord, findOrCreateFirebaseUser, findUserById, getWorkspaceState, hasUsers, listUsers, recordAudit, replaceWorkspaceState, updateUserRecord } from './cloudSqlDb.js'
+import { adminAuth } from './firebase-admin.js'
+import { ROLE_LABELS, normalizePermissions } from '../src/utils/permissions.js'
 
 const rootDir = resolve(fileURLToPath(new URL('..', import.meta.url)))
 const distDir = resolve(rootDir, 'dist')
-const port = Number(process.env.PORT || 3001)
+const port = 3000
 const app = express()
-const allowedOrigins = new Set((process.env.CORS_ORIGINS || 'http://localhost:5173,http://127.0.0.1:5173,capacitor://localhost,https://localhost').split(',').map((origin) => origin.trim()).filter(Boolean))
+const allowedOrigins = new Set((process.env.CORS_ORIGINS || 'http://localhost:3000,http://127.0.0.1:3000,http://localhost:5173,http://127.0.0.1:5173,capacitor://localhost,https://localhost').split(',').map((origin) => origin.trim()).filter(Boolean))
 const stateKeys = ['cases', 'sessions', 'customFields', 'visibleColumns', 'savedQueries', 'caseTypes', 'courts', 'departments', 'workflowStages', 'reportOptions']
 const editableCaseKeys = new Set(['status', 'history', 'fileHolder', 'fileMovements'])
 
@@ -30,7 +32,7 @@ app.use(express.json({ limit: '8mb' }))
 
 const loginLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
-  limit: 10,
+  limit: 20,
   standardHeaders: 'draft-8',
   legacyHeaders: false,
   message: { error: 'محاولات دخول كثيرة. حاول بعد قليل.' },
@@ -40,15 +42,37 @@ function sendError(response, status, message, code) {
   response.status(status).json({ error: message, ...(code ? { code } : {}) })
 }
 
-function requireAuth(request, response, next) {
+async function requireAuth(request, response, next) {
   expireOldSessions()
   const authorization = request.get('authorization') || ''
-  const match = authorization.match(/^Bearer\s+([A-Za-z0-9_-]{32,})$/)
-  if (!match) return sendError(response, 401, 'يلزم تسجيل الدخول', 'AUTH_REQUIRED')
-  const user = findSession(hashToken(match[1]))
+  const token = authorization.replace(/^Bearer\s+/, '').trim()
+  if (!token) return sendError(response, 401, 'يلزم تسجيل الدخول', 'AUTH_REQUIRED')
+
+  try {
+    const decoded = await adminAuth.verifyIdToken(token)
+    const user = await findOrCreateFirebaseUser({
+      uid: decoded.uid,
+      email: decoded.email,
+      name: decoded.name,
+    })
+    if (!user.active) return sendError(response, 403, 'تم تعطيل هذا الحساب.', 'ACCOUNT_DISABLED')
+    request.user = user
+    request.sessionHash = hashToken(token)
+    return next()
+  } catch (_e) {
+    // Continue to session verification
+  }
+
+  const user = await findSession(hashToken(token))
   if (!user) return sendError(response, 401, 'انتهت الجلسة. سجّل الدخول مجدداً.', 'SESSION_EXPIRED')
-  request.user = user
-  request.sessionHash = hashToken(match[1])
+  request.user = {
+    id: user.id,
+    uid: user.uid,
+    username: user.username,
+    role: user.role,
+    permissions: normalizePermissions(user.permissions_json, user.role),
+  }
+  request.sessionHash = hashToken(token)
   return next()
 }
 
@@ -107,38 +131,74 @@ function validateJudgeUpdate(current, next, user) {
 
 app.get('/api/health', (_request, response) => response.json({ status: 'ok', time: new Date().toISOString() }))
 
-app.get('/api/auth/bootstrap', (_request, response) => {
-  return response.json({ setupRequired: !hasUsers() })
+app.get('/api/auth/bootstrap', async (_request, response) => {
+  try {
+    const usersExist = await hasUsers()
+    return response.json({ setupRequired: !usersExist })
+  } catch (error) {
+    return sendError(response, 500, error.message)
+  }
 })
 
-app.post('/api/auth/bootstrap', loginLimiter, (request, response) => {
-  if (hasUsers()) return sendError(response, 409, 'تم إعداد حساب المدير بالفعل.', 'SETUP_COMPLETE')
-
-  const { username, password } = request.body ?? {}
-  if (typeof username !== 'string' || typeof password !== 'string') {
-    return sendError(response, 400, 'أدخل اسم المستخدم وكلمة المرور.')
-  }
-
+app.post('/api/auth/bootstrap', loginLimiter, async (request, response) => {
   try {
-    const user = provisionUser({ username, password, role: 'admin' })
-    recordAudit(user.id, 'auth.bootstrap', 'user', user.id, { role: 'admin' })
-    const result = authenticate(username, password)
-    return response.json({ ...result, ...getWorkspaceState() })
+    if (await hasUsers()) return sendError(response, 409, 'تم إعداد حساب المدير بالفعل.', 'SETUP_COMPLETE')
+
+    const { username, password } = request.body ?? {}
+    if (typeof username !== 'string' || typeof password !== 'string') {
+      return sendError(response, 400, 'أدخل اسم المستخدم وكلمة المرور.')
+    }
+
+    const user = await provisionUser({ username, password, role: 'admin' })
+    await recordAudit(user.id, 'auth.bootstrap', 'user', user.id, { role: 'admin' })
+    const result = await authenticate(username, password)
+    const ws = await getWorkspaceState()
+    return response.json({ ...result, ...ws })
   } catch (error) {
     return sendError(response, 400, error.message)
   }
 })
 
-app.post('/api/auth/login', loginLimiter, (request, response) => {
+app.post('/api/auth/login', loginLimiter, async (request, response) => {
   const { username, password } = request.body ?? {}
   if (typeof username !== 'string' || typeof password !== 'string' || username.length > 64 || password.length > 256) {
     return sendError(response, 400, 'أدخل اسم المستخدم وكلمة المرور.')
   }
 
-  const result = authenticate(username, password)
-  if (!result) return sendError(response, 401, 'بيانات الدخول غير صحيحة.')
-  recordAudit(result.user.id, 'auth.login', 'session', null, { role: result.user.role })
-  return response.json({ ...result, ...getWorkspaceState() })
+  try {
+    const result = await authenticate(username, password)
+    if (!result) return sendError(response, 401, 'بيانات الدخول غير صحيحة.')
+    await recordAudit(result.user.id, 'auth.login', 'session', null, { role: result.user.role })
+    const ws = await getWorkspaceState()
+    return response.json({ ...result, ...ws })
+  } catch (error) {
+    return sendError(response, 500, error.message)
+  }
+})
+
+app.post('/api/auth/google', loginLimiter, async (request, response) => {
+  const { idToken } = request.body ?? {}
+  if (!idToken || typeof idToken !== 'string') {
+    return sendError(response, 400, 'رمز التحقق غير صالح.')
+  }
+  try {
+    const decoded = await adminAuth.verifyIdToken(idToken)
+    const user = await findOrCreateFirebaseUser({
+      uid: decoded.uid,
+      email: decoded.email,
+      name: decoded.name,
+    })
+    if (!user.active) return sendError(response, 403, 'تم تعطيل هذا الحساب.')
+    const ws = await getWorkspaceState()
+    return response.json({
+      token: idToken,
+      user,
+      ...ws,
+    })
+  } catch (error) {
+    console.error('Google auth error:', error)
+    return sendError(response, 401, 'تعذر التحقق من تسجيل الدخول بحساب Google.')
+  }
 })
 
 app.get('/api/auth/me', requireAuth, (request, response) => response.json({ user: request.user }))
@@ -149,83 +209,173 @@ app.post('/api/auth/logout', requireAuth, (request, response) => {
   return response.status(204).end()
 })
 
-function requireAdmin(request, response, next) {
-  if (request.user.role !== 'admin') return sendError(response, 403, 'إدارة المستخدمين متاحة للمدير فقط.', 'FORBIDDEN')
+function requireUserManager(request, response, next) {
+  if (request.user.role !== 'admin' && !request.user.permissions?.manageUsers) {
+    return sendError(response, 403, 'إدارة المستخدمين والصلاحيات متاحة للمخولين فقط.', 'FORBIDDEN')
+  }
   return next()
 }
 
-app.get('/api/users', requireAuth, requireAdmin, (_request, response) => {
-  return response.json({ users: listUsers() })
+app.get('/api/users', requireAuth, requireUserManager, async (_request, response) => {
+  try {
+    const userList = await listUsers()
+    const users = userList.map((user) => ({
+      id: user.id,
+      username: user.username,
+      email: user.email,
+      role: user.role,
+      active: user.active,
+      created_at: user.created_at,
+      permissions: normalizePermissions(user.permissions_json, user.role),
+    }))
+    return response.json({ users })
+  } catch (error) {
+    return sendError(response, 500, error.message)
+  }
 })
 
-app.post('/api/users', requireAuth, requireAdmin, (request, response) => {
-  const { username, password, role } = request.body ?? {}
+app.post('/api/users', requireAuth, requireUserManager, async (request, response) => {
+  const { username, password, role, permissions } = request.body ?? {}
   if (typeof username !== 'string' || typeof password !== 'string' || !['admin', 'clerk', 'judge'].includes(role)) {
     return sendError(response, 400, 'أدخل اسم المستخدم وكلمة المرور والدور الصحيح.')
   }
   try {
-    const user = provisionUser({ username, password, role })
-    recordAudit(request.user.id, 'user.create', 'user', user.id, { role, username: user.username })
+    const user = await provisionUser({ username, password, role, permissions })
+    await recordAudit(request.user.id, 'user.create', 'user', user.id, { role, username: user.username, permissions: user.permissions })
     return response.status(201).json({ user })
   } catch (error) {
-    const status = error.message.includes('UNIQUE') || error.message.includes('Username') ? 400 : 400
-    return sendError(response, status, error.message.includes('UNIQUE') ? 'اسم المستخدم مستخدم بالفعل.' : error.message)
+    const status = error.message.includes('UNIQUE') || error.message.includes('Username') || error.message.includes('مستخدم بالفعل') ? 400 : 400
+    return sendError(response, status, error.message.includes('مستخدم بالفعل') ? 'اسم المستخدم مستخدم بالفعل.' : error.message)
   }
 })
 
-app.patch('/api/users/:id', requireAuth, requireAdmin, (request, response) => {
-  const { role, active } = request.body ?? {}
+app.patch('/api/users/:id', requireAuth, requireUserManager, async (request, response) => {
+  const { role, active, permissions } = request.body ?? {}
   if (role !== undefined && !['admin', 'clerk', 'judge'].includes(role)) return sendError(response, 400, 'الدور غير صالح.')
   if (active !== undefined && typeof active !== 'boolean') return sendError(response, 400, 'حالة الحساب غير صالحة.')
-  if (request.params.id === request.user.id && role && role !== 'admin') return sendError(response, 400, 'لا يمكن إزالة صلاحية المدير من حسابك.')
-  if (request.params.id === request.user.id && active === false) return sendError(response, 400, 'لا يمكن تعطيل حساب المدير الحالي.')
+  if (permissions !== undefined && (!permissions || typeof permissions !== 'object' || Array.isArray(permissions))) {
+    return sendError(response, 400, 'قائمة الصلاحيات غير صالحة.')
+  }
+
+  const existing = await findUserById(request.params.id)
+  if (!existing) return sendError(response, 404, 'المستخدم غير موجود.', 'NOT_FOUND')
+
+  const nextRole = role ?? existing.role
+  const normalizedPermissions = permissions !== undefined ? normalizePermissions(permissions, nextRole) : undefined
+
+  if (request.params.id === String(request.user.id) && role && role !== 'admin') return sendError(response, 400, 'لا يمكن إزالة صلاحية المدير من حسابك.')
+  if (request.params.id === String(request.user.id) && active === false) return sendError(response, 400, 'لا يمكن تعطيل حساب المدير الحالي.')
+  if (request.params.id === String(request.user.id) && normalizedPermissions && !normalizedPermissions.manageUsers) {
+    return sendError(response, 400, 'لا يمكن إزالة صلاحية إدارة المستخدمين من حسابك الحالي.')
+  }
   try {
-    if (!findUserById(request.params.id)) return sendError(response, 404, 'المستخدم غير موجود.', 'NOT_FOUND')
-    updateUserRecord(request.params.id, { role, active })
-    recordAudit(request.user.id, 'user.update', 'user', request.params.id, { role, active })
+    await updateUserRecord(request.params.id, { role, active, permissions: normalizedPermissions })
+    await recordAudit(request.user.id, 'user.update', 'user', request.params.id, { role, active, permissions: normalizedPermissions })
     return response.json({ ok: true })
   } catch (error) {
     return sendError(response, 400, error.message)
   }
 })
 
-app.delete('/api/users/:id', requireAuth, requireAdmin, (request, response) => {
-  if (request.params.id === request.user.id) return sendError(response, 400, 'لا يمكن حذف حساب المدير الحالي.')
-  if (!findUserById(request.params.id)) return sendError(response, 404, 'المستخدم غير موجود.', 'NOT_FOUND')
-  deleteUserRecord(request.params.id)
-  recordAudit(request.user.id, 'user.delete', 'user', request.params.id)
+app.delete('/api/users/:id', requireAuth, requireUserManager, async (request, response) => {
+  if (request.params.id === String(request.user.id)) return sendError(response, 400, 'لا يمكن حذف حساب المدير الحالي.')
+  const existing = await findUserById(request.params.id)
+  if (!existing) return sendError(response, 404, 'المستخدم غير موجود.', 'NOT_FOUND')
+  await deleteUserRecord(request.params.id)
+  await recordAudit(request.user.id, 'user.delete', 'user', request.params.id)
   return response.status(204).end()
 })
 
-app.get('/api/state', requireAuth, (_request, response) => response.json(getWorkspaceState()))
+app.get('/api/state', requireAuth, async (_request, response) => {
+  try {
+    const ws = await getWorkspaceState()
+    return response.json(ws)
+  } catch (error) {
+    return sendError(response, 500, error.message)
+  }
+})
 
-app.put('/api/state', requireAuth, (request, response) => {
+function validatePermissionsOnStateUpdate(current, next, user) {
+  const permissions = normalizePermissions(user.permissions, user.role)
+  const fieldsChanged = JSON.stringify(current.customFields) !== JSON.stringify(next.customFields)
+    || JSON.stringify(current.visibleColumns) !== JSON.stringify(next.visibleColumns)
+  if (fieldsChanged && !permissions.manageFields && !permissions.manageSettings) {
+    return 'لا تملك صلاحية تعديل أو إضافة حقول البيانات.'
+  }
+
+  const settingKeys = ['savedQueries', 'caseTypes', 'courts', 'departments', 'workflowStages', 'reportOptions', 'defaultPage']
+  if (settingKeys.some((key) => JSON.stringify(current[key]) !== JSON.stringify(next[key])) && !permissions.manageSettings) {
+    return 'لا تملك صلاحية تعديل إعدادات النظام.'
+  }
+
+  const sessionsChanged = JSON.stringify(current.sessions) !== JSON.stringify(next.sessions)
+  if (sessionsChanged && !permissions.manageSessions && !permissions.editCase && !permissions.deleteCase) {
+    return 'لا تملك صلاحية إدارة الجلسات.'
+  }
+
+  if (next.cases.length > current.cases.length && !permissions.createCase) {
+    return 'لا تملك صلاحية قيد قضايا جديدة.'
+  }
+  if (next.cases.length < current.cases.length && !permissions.deleteCase) {
+    return 'لا تملك صلاحية حذف القضايا.'
+  }
+
+  if (!permissions.editCase && !permissions.createCase && !permissions.deleteCase && !permissions.manageSessions && !permissions.manageFields && !permissions.manageSettings) {
+    const actorLabel = ROLE_LABELS[user.role] || 'القاضي'
+    return validateJudgeUpdate(current, next, { ...user, actorLabel })
+  }
+
+  return null
+}
+
+app.put('/api/state', requireAuth, async (request, response) => {
   const { state, expectedVersion } = request.body ?? {}
   if (!Number.isInteger(expectedVersion)) return sendError(response, 400, 'إصدار البيانات مطلوب.')
   const stateError = validateWorkspace(state)
   if (stateError) return sendError(response, 422, stateError)
 
-  const current = getWorkspaceState()
-  if (request.user.role === 'judge') {
-    const permissionError = validateJudgeUpdate(current.state, state, request.user)
-    if (permissionError) return sendError(response, 403, permissionError, 'FORBIDDEN')
-  }
+  const current = await getWorkspaceState()
+  const permissionError = validatePermissionsOnStateUpdate(current.state, state, request.user)
+  if (permissionError) return sendError(response, 403, permissionError, 'FORBIDDEN')
 
   try {
-    return response.json(replaceWorkspaceState(state, expectedVersion, request.user.id))
+    const result = await replaceWorkspaceState(state, expectedVersion, request.user.id)
+    return response.json(result)
   } catch (error) {
     if (error.code === 'VERSION_CONFLICT') {
-      return response.status(409).json({ error: 'عُدلت البيانات من جهاز آخر. أعد تحميل آخر نسخة قبل المتابعة.', code: error.code, currentVersion: getWorkspaceState().version })
+      const fresh = await getWorkspaceState()
+      return response.status(409).json({ error: 'عُدلت البيانات من جهاز آخر. أعد تحميل آخر نسخة قبل المتابعة.', code: error.code, currentVersion: fresh.version })
     }
     throw error
   }
 })
 
-if (existsSync(resolve(distDir, 'index.html'))) {
+const isProduction = process.env.NODE_ENV === 'production'
+
+if (isProduction && existsSync(resolve(distDir, 'index.html'))) {
   app.use(express.static(distDir, { index: false, maxAge: '1h' }))
-  app.get('/{*path}', (request, response, next) => {
-    if (request.path.startsWith('/api/')) return next()
+  app.use((request, response, next) => {
+    if (request.originalUrl.startsWith('/api/')) return next()
     return response.sendFile(resolve(distDir, 'index.html'))
+  })
+} else {
+  const { createServer: createViteServer } = await import('vite')
+  const { readFileSync } = await import('node:fs')
+  const vite = await createViteServer({
+    server: { middlewareMode: true },
+    appType: 'custom',
+  })
+  app.use(vite.middlewares)
+  app.use(async (request, response, next) => {
+    if (request.originalUrl.startsWith('/api/')) return next()
+    try {
+      let template = readFileSync(resolve(rootDir, 'index.html'), 'utf-8')
+      template = await vite.transformIndexHtml(request.originalUrl, template)
+      response.status(200).set({ 'Content-Type': 'text/html' }).end(template)
+    } catch (error) {
+      vite.ssrFixStacktrace(error)
+      next(error)
+    }
   })
 }
 

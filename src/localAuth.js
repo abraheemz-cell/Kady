@@ -1,7 +1,18 @@
-import { flushLocalDatabase, getLocalValue, setLocalValue } from './localDatabase.js'
+import { flushLocalDatabase, getLocalValue, removeLocalValue, setLocalValue } from './localDatabase.js'
+import { normalizePermissions } from './utils/permissions.js'
 
 const usersKey = 'qadaa-local-users'
-let activeUserId = null
+const localSessionKey = 'qadaa-local-session'
+let activeUserId = getLocalValue(localSessionKey) || null
+
+function setActiveSession(userId) {
+  activeUserId = userId || null
+  if (activeUserId) {
+    setLocalValue(localSessionKey, activeUserId)
+  } else {
+    removeLocalValue(localSessionKey)
+  }
+}
 
 function readUsers() {
   try {
@@ -202,12 +213,13 @@ async function hashPassword(password, salt) {
   return toHex(pbkdf2Sha256(password, fromHex(salt), 210000, 32))
 }
 
-async function createUserRecord(username, password, role) {
+async function createUserRecord(username, password, role, permissions) {
   if (!['admin', 'clerk', 'judge'].includes(role)) throw new Error('الدور غير صالح.')
   const normalizedUsername = validateCredentials(username, password)
   const users = readUsers()
   if (users.some((user) => user.username === normalizedUsername)) throw new Error('اسم المستخدم مستخدم بالفعل.')
 
+  const normalizedPermissions = normalizePermissions(permissions, role)
   const salt = toHex(getRandomBytes(16))
   const user = {
     id: createRandomUUID(),
@@ -215,12 +227,20 @@ async function createUserRecord(username, password, role) {
     passwordSalt: salt,
     passwordHash: await hashPassword(password, salt),
     role,
+    permissions: normalizedPermissions,
     active: true,
     created_at: new Date().toISOString(),
   }
   saveUsers([...users, user])
   await flushLocalDatabase()
-  return { id: user.id, username: user.username, role: user.role, active: user.active, created_at: user.created_at }
+  return {
+    id: user.id,
+    username: user.username,
+    role: user.role,
+    permissions: normalizedPermissions,
+    active: user.active,
+    created_at: user.created_at,
+  }
 }
 
 export async function getLocalBootstrapStatus() {
@@ -230,7 +250,8 @@ export async function getLocalBootstrapStatus() {
 export async function createLocalFirstAdmin(username, password) {
   if (readUsers().length > 0) throw new Error('تم إعداد حساب المدير بالفعل.')
   const user = await createUserRecord(username, password, 'admin')
-  activeUserId = user.id
+  setActiveSession(user.id)
+  await flushLocalDatabase()
   return { user }
 }
 
@@ -240,26 +261,74 @@ export async function loginLocal(username, password) {
   if (!user || await hashPassword(password, user.passwordSalt) !== user.passwordHash) {
     throw new Error('بيانات الدخول غير صحيحة.')
   }
-  activeUserId = user.id
-  return { user: { id: user.id, username: user.username, role: user.role } }
+  setActiveSession(user.id)
+  await flushLocalDatabase()
+  return {
+    user: {
+      id: user.id,
+      username: user.username,
+      role: user.role,
+      permissions: normalizePermissions(user.permissions, user.role),
+    },
+  }
+}
+
+export async function restoreLocalSession() {
+  const savedId = getLocalValue(localSessionKey)
+  if (!savedId) return null
+  const user = readUsers().find((item) => item.id === savedId && item.active)
+  if (!user) {
+    setActiveSession(null)
+    return null
+  }
+  setActiveSession(user.id)
+  return {
+    user: {
+      id: user.id,
+      username: user.username,
+      role: user.role,
+      permissions: normalizePermissions(user.permissions, user.role),
+    },
+  }
 }
 
 export function listLocalUsers() {
-  return { users: readUsers().map(({ id, username, role, active, created_at }) => ({ id, username, role, active, created_at })) }
+  return {
+    users: readUsers().map(({ id, username, role, permissions, active, created_at }) => ({
+      id,
+      username,
+      role,
+      permissions: normalizePermissions(permissions, role),
+      active,
+      created_at,
+    })),
+  }
 }
 
-export async function createLocalUser(username, password, role) {
-  return { user: await createUserRecord(username, password, role) }
+export async function createLocalUser(username, password, role, permissions) {
+  return { user: await createUserRecord(username, password, role, permissions) }
 }
 
 export async function updateLocalUser(id, changes) {
   const users = readUsers()
   const user = users.find((item) => item.id === id)
   if (!user) throw new Error('المستخدم غير موجود.')
+  const nextRole = changes.role ?? user.role
+  const nextPermissions = changes.permissions !== undefined
+    ? normalizePermissions(changes.permissions, nextRole)
+    : (changes.role && changes.role !== user.role ? normalizePermissions(null, nextRole) : normalizePermissions(user.permissions, nextRole))
+
   if (id === activeUserId && changes.role && changes.role !== 'admin') throw new Error('لا يمكن إزالة صلاحية المدير من حسابك.')
   if (id === activeUserId && changes.active === false) throw new Error('لا يمكن تعطيل حسابك الحالي.')
+  if (id === activeUserId && !nextPermissions.manageUsers) {
+    throw new Error('لا يمكن إزالة صلاحية إدارة المستخدمين من حسابك الحالي.')
+  }
 
-  const updatedUsers = users.map((item) => item.id === id ? { ...item, ...changes } : item)
+  const updatedUsers = users.map((item) => (
+    item.id === id
+      ? { ...item, ...changes, role: nextRole, permissions: nextPermissions }
+      : item
+  ))
   if (!updatedUsers.some((item) => item.role === 'admin' && item.active)) throw new Error('يجب إبقاء حساب مدير نشط واحد على الأقل.')
   saveUsers(updatedUsers)
   await flushLocalDatabase()
@@ -277,5 +346,5 @@ export async function deleteLocalUser(id) {
 }
 
 export function logoutLocal() {
-  activeUserId = null
+  setActiveSession(null)
 }
