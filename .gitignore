@@ -1,0 +1,40 @@
+# Node and web builds
+node_modules/
+dist/
+.gradle-home/
+.env
+.env.*
+*.local
+
+# Local databases and secrets
+server/data/*.sqlite
+server/data/*.sqlite-shm
+server/data/*.sqlite-wal
+google-services.json
+*.jks
+*.keystore
+
+# Android and Gradle builds
+.gradle/
+build/
+.kotlin/
+android/.gradle/
+android/app/build/
+android/build/
+android/local.properties
+local.properties
+captures/
+.externalNativeBuild/
+.cxx/
+
+# Generated packages and Android Studio metadata
+*.aab
+*.apk
+output-metadata.json
+*.iml
+.idea/
+misc.xml
+deploymentTargetDropDown.xml
+render.experimental.xml
+*.hprof
+*.log

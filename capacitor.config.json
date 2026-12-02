@@ -1,0 +1,16 @@
+{
+  "appId": "ye.gov.court.cases",
+  "appName": "نظام القضايا",
+  "webDir": "dist",
+  "server": {
+    "androidScheme": "https"
+  },
+  "android": {
+    "allowMixedContent": false
+  },
+  "plugins": {
+    "CapacitorSQLite": {
+      "androidIsEncryption": true
+    }
+  }
+}

@@ -1,0 +1,19 @@
+services:
+  - type: web
+    name: court-cases-system
+    runtime: node
+    plan: starter
+    buildCommand: npm ci && npm run build
+    startCommand: npm start
+    healthCheckPath: /api/health
+    disk:
+      name: court-data
+      mountPath: /var/data
+      sizeGB: 1
+    envVars:
+      - key: VITE_API_BASE_URL
+        value: /api
+      - key: NODE_VERSION
+        value: "24"
+      - key: DB_PATH
+        value: /var/data/court.sqlite
