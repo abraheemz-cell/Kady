@@ -8,6 +8,7 @@ import {
   Gavel,
   LayoutDashboard,
   LogOut,
+  MessageSquare,
   MoreHorizontal,
   Settings2,
   ShieldCheck,
@@ -21,6 +22,7 @@ const NAV_ITEMS = [
   { id: 'cases', label: 'القضايا', icon: BriefcaseBusiness },
   { id: 'sessions', label: 'الجلسات', icon: CalendarDays },
   { id: 'locations', label: 'حركة الملفات', icon: FileArchive },
+  { id: 'chat', label: 'الدردشة', icon: MessageSquare },
   { id: 'reports', label: 'التقارير', icon: Activity },
 ]
 
@@ -34,6 +36,7 @@ export function Sidebar({
   onChangeCourt,
   canViewReports,
   canOpenControlPanel,
+  unreadChatCount = 0,
   roleLabel,
   currentUser,
   onLogout,
@@ -51,8 +54,8 @@ export function Sidebar({
   const courtOptions = ['جميع المحاكم', ...new Set([...courts, ...cases.map((c) => c.court).filter(Boolean)])]
   const visibleNavItems = NAV_ITEMS.filter((item) => item.id !== 'reports' || canViewReports)
 
-  const mobilePrimaryIds = ['dashboard', 'cases', 'sessions', 'locations']
-  const mobileSecondaryActive = activePage === 'reports' || activePage === 'settings'
+  const mobilePrimaryIds = ['dashboard', 'cases', 'sessions', 'chat']
+  const mobileSecondaryActive = activePage === 'locations' || activePage === 'reports' || activePage === 'settings'
 
   return (
     <>
@@ -93,6 +96,9 @@ export function Sidebar({
               <span>{label}</span>
               {id === 'cases' && <small>{formatNumber(scopedCases.length)}</small>}
               {id === 'sessions' && <small>{formatNumber(scopedSessions.length)}</small>}
+              {id === 'chat' && unreadChatCount > 0 && (
+                <small className="nav-unread-badge">{formatNumber(unreadChatCount)}</small>
+              )}
             </button>
           ))}
           {canOpenControlPanel && (
@@ -187,6 +193,14 @@ export function Sidebar({
               </select>
             </label>
             <div className="mobile-more-actions">
+              <button
+                type="button"
+                className={`mobile-more-link ${activePage === 'locations' ? 'active' : ''}`}
+                onClick={() => { onNavigate('locations'); setMoreOpen(false) }}
+              >
+                <FileArchive size={18} />
+                <span>حركة الملفات</span>
+              </button>
               {canViewReports && (
                 <button
                   type="button"

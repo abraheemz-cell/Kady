@@ -1,7 +1,15 @@
 import { useEffect, useState } from 'react'
 import { CalendarDays, Check, FileArchive, Plus, X } from 'lucide-react'
 import { CASE_LEVELS, CASE_PRIORITIES, generateNextCaseId } from '../utils/caseLogic.js'
-import { getTodayIso } from '../utils/dateUtils.js'
+import {
+  HIJRI_MONTHS,
+  formatHijriDate,
+  formatNumber,
+  getHijriDaysInMonth,
+  getHijriParts,
+  getTodayIso,
+  hijriToGregorianIso,
+} from '../utils/dateUtils.js'
 
 export function Modal({ title, subtitle, onClose, children }) {
   useEffect(() => {
@@ -70,6 +78,22 @@ export function CaseModal({
     setForm((value) => ({ ...value, [key]: event.target.value }))
   }
 
+  const hijriParts = getHijriParts(form.registeredAt || todayIso) || getHijriParts(todayIso) || { year: 1448, month: 6, day: 23 }
+  const hijriDaysInMonth = getHijriDaysInMonth(hijriParts.year, hijriParts.month)
+  const hijriYears = Array.from({ length: 61 }, (_, index) => 1400 + index)
+  if (!hijriYears.includes(hijriParts.year)) {
+    hijriYears.push(hijriParts.year)
+    hijriYears.sort((a, b) => a - b)
+  }
+
+  function updateHijriRegisteredAt(nextYear, nextMonth, nextDay) {
+    setError('')
+    const maxDay = getHijriDaysInMonth(nextYear, nextMonth)
+    const clampedDay = Math.min(Math.max(1, nextDay), maxDay)
+    const nextIso = hijriToGregorianIso(nextYear, nextMonth, clampedDay)
+    setForm((value) => ({ ...value, registeredAt: nextIso }))
+  }
+
   function handleInlineFieldAdd() {
     if (!onAddField) return
     const ok = onAddField(newFieldName)
@@ -104,23 +128,62 @@ export function CaseModal({
           />
         </label>
         <label>
-          تاريخ القيد
-          <input type="date" required value={form.registeredAt} onChange={change('registeredAt')} />
-        </label>
-        <label className="form-wide">
-          موضوع القضية
-          <input required value={form.subject} onChange={change('subject')} placeholder="مثال: مطالبة بمستحقات عقد توريد" />
-        </label>
-        <label>
           نوع القضية
           <select required value={form.type} onChange={change('type')}>
             {[...new Set([form.type, ...caseTypes].filter(Boolean))].map((type) => <option key={type}>{type}</option>)}
           </select>
         </label>
+        <label className="form-wide">
+          موضوع القضية
+          <input required value={form.subject} onChange={change('subject')} placeholder="مثال: مطالبة بمستحقات عقد توريد" />
+        </label>
+        <div className="modal-field form-wide">
+          <span className="modal-field-label">تاريخ القيد (هجري)</span>
+          <div className="hijri-date-selects">
+            <select
+              aria-label="يوم تاريخ القيد الهجري"
+              className="tabular-nums"
+              value={hijriParts.day}
+              onChange={(event) => updateHijriRegisteredAt(hijriParts.year, hijriParts.month, Number(event.target.value))}
+            >
+              {Array.from({ length: hijriDaysInMonth }, (_, index) => index + 1).map((dayNum) => (
+                <option key={dayNum} value={dayNum}>{formatNumber(dayNum)}</option>
+              ))}
+            </select>
+            <select
+              aria-label="شهر تاريخ القيد الهجري"
+              value={hijriParts.month}
+              onChange={(event) => updateHijriRegisteredAt(hijriParts.year, Number(event.target.value), hijriParts.day)}
+            >
+              {HIJRI_MONTHS.map((monthName, index) => (
+                <option key={monthName} value={index + 1}>{monthName}</option>
+              ))}
+            </select>
+            <select
+              aria-label="سنة تاريخ القيد الهجري"
+              className="tabular-nums"
+              value={hijriParts.year}
+              onChange={(event) => updateHijriRegisteredAt(Number(event.target.value), hijriParts.month, hijriParts.day)}
+            >
+              {hijriYears.map((yr) => (
+                <option key={yr} value={yr}>{yr} هـ</option>
+              ))}
+            </select>
+          </div>
+          <small className="hijri-equiv-note tabular-nums">
+            {formatHijriDate(form.registeredAt)} · الموافق ميلادياً {form.registeredAt}
+          </small>
+        </div>
         <label>
           المحكمة
           <select required value={form.court} onChange={change('court')}>
             {[...new Set([form.court, ...courts].filter(Boolean))].map((court) => <option key={court}>{court}</option>)}
+          </select>
+        </label>
+        <label>
+          الدائرة
+          <select required value={form.room} onChange={change('room')}>
+            {[...new Set([form.room, ...departments].filter(Boolean))].map((department) => <option key={department}>{department}</option>)}
           </select>
         </label>
         <label>
@@ -130,12 +193,6 @@ export function CaseModal({
         <label>
           المدعى عليه
           <input required value={form.defendant} onChange={change('defendant')} placeholder="اسم المدعى عليه" />
-        </label>
-        <label>
-          الدائرة
-          <select required value={form.room} onChange={change('room')}>
-            {[...new Set([form.room, ...departments].filter(Boolean))].map((department) => <option key={department}>{department}</option>)}
-          </select>
         </label>
         <label>
           درجة التقاضي
@@ -155,7 +212,7 @@ export function CaseModal({
             {CASE_PRIORITIES.map((priority) => <option key={priority}>{priority}</option>)}
           </select>
         </label>
-        <label className="form-wide">
+        <label>
           موعد الجلسة القادمة (اختياري)
           <input type="date" value={form.session} onChange={change('session')} />
         </label>

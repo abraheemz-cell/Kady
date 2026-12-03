@@ -8,7 +8,6 @@ import {
   FileText,
   Gavel,
   Plus,
-  Sparkles,
 } from 'lucide-react'
 import { computeChartData, computeDashboardMetrics } from '../utils/caseLogic.js'
 import { formatDate, formatNumber, parseLocalDate } from '../utils/dateUtils.js'
@@ -22,10 +21,8 @@ export function Dashboard({
   canCreateCase,
   canManageSessions,
   canViewReports,
-  canLoadSampleData,
   onNewCase,
   onScheduleSession,
-  onLoadSampleData,
 }) {
   const metrics = computeDashboardMetrics(cases, sessions, activeCourt)
   const chart = computeChartData(cases, sessions, activeCourt)
@@ -39,23 +36,16 @@ export function Dashboard({
 
   return (
     <>
-      {cases.length === 0 && (canCreateCase || canLoadSampleData) && (
+      {cases.length === 0 && canCreateCase && (
         <section className="welcome-banner" aria-label="البدء السريع">
           <div>
             <strong>ابدأ العمل في سجل المحكمة</strong>
-            <p>السجل فارغ حالياً. يمكنك قيد أول قضية مباشرة أو تحميل بيانات تجريبية جاهزة لاستعراض القضايا والجلسات والتقارير.</p>
+            <p>السجل فارغ حالياً. يمكنك قيد أول قضية جديدة لبدء متابعة القضايا والجلسات وحركة الملفات.</p>
           </div>
           <div className="welcome-banner-actions">
-            {canLoadSampleData && (
-              <button type="button" className="button-secondary" onClick={onLoadSampleData}>
-                <Sparkles size={15} />تحميل بيانات تجريبية
-              </button>
-            )}
-            {canCreateCase && (
-              <button type="button" className="button-primary" onClick={onNewCase}>
-                <Plus size={15} />قيد قضية جديدة
-              </button>
-            )}
+            <button type="button" className="button-primary" onClick={onNewCase}>
+              <Plus size={15} />قيد قضية جديدة
+            </button>
           </div>
         </section>
       )}

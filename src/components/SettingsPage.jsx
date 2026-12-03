@@ -16,12 +16,11 @@ import {
   Settings2,
   ShieldCheck,
   SlidersHorizontal,
-  Sparkles,
   Trash2,
   UserRound,
   X,
 } from 'lucide-react'
-import { createUser, deleteUser, listUsers, updateUser } from '../api.js'
+import { createUser, deleteUser, listUsers, testServerConnection, updateUser } from '../api.js'
 import {
   ALL_CASE_COLUMNS,
   PAGE_TITLES,
@@ -85,7 +84,6 @@ export function SettingsPage(props) {
     sessionCount,
     onExportBackup,
     onImportBackup,
-    onLoadSampleData,
     notify,
     serverEndpoint,
     localMode,
@@ -292,7 +290,6 @@ export function SettingsPage(props) {
             sessionCount={sessionCount}
             onExport={onExportBackup}
             onImport={onImportBackup}
-            onLoadSampleData={onLoadSampleData}
           />
         )}
 
@@ -676,65 +673,149 @@ function UserManagement({ notify, currentUserId, onCurrentUserUpdated }) {
   )
 }
 
-function ServerSettings({ endpoint, localMode, hasData, onSave }) {
-  const [value, setValue] = useState(endpoint)
+function ServerSettings({ endpoint, hasData, onSave }) {
+  const currentEndpoint = endpoint || '/api'
+  const [value, setValue] = useState(currentEndpoint)
   const [error, setError] = useState('')
+  const [testResult, setTestResult] = useState('')
+  const [testing, setTesting] = useState(false)
+  const [saving, setSaving] = useState(false)
   const [confirmSwitch, setConfirmSwitch] = useState(false)
 
-  async function applySave() {
+  useEffect(() => {
+    setValue(endpoint || '/api')
+  }, [endpoint])
+
+  async function handleTestConnection(targetValue = value) {
     setError('')
+    setTestResult('')
+    setTesting(true)
     try {
-      await onSave(value, true)
+      const result = await testServerConnection(targetValue)
+      setTestResult(`تم الاتصال بالخادم بنجاح (${formatNumber(result.latencyMs)} مللي ثانية) · ${result.endpoint}`)
+    } catch (testError) {
+      setError(testError.message || 'تعذر الاتصال بالخادم.')
+    } finally {
+      setTesting(false)
+    }
+  }
+
+  async function applySave(nextValue = value) {
+    setError('')
+    setTestResult('')
+    setSaving(true)
+    try {
+      await onSave(nextValue)
     } catch (saveError) {
-      setError(saveError.message)
+      setError(saveError.message || 'تعذر حفظ إعدادات الخادم.')
+      setSaving(false)
     }
   }
 
   function submit(event) {
     event.preventDefault()
-    if (value.trim() !== endpoint && hasData && !confirmSwitch) {
+    const normalized = value.trim().replace(/\/+$/, '') || '/api'
+    if (normalized !== currentEndpoint && hasData && !confirmSwitch) {
       setConfirmSwitch(true)
       return
     }
-    applySave()
+    applySave(normalized)
   }
+
+  const isDefaultCloudEndpoint = currentEndpoint === '/api'
 
   return (
     <div className="setting-content">
       <div className="setting-intro">
         <div>
-          <strong>قاعدة البيانات والاتصال</strong>
-          <span>{localMode ? 'التطبيق يعمل بقاعدة البيانات المحلية داخل مساحة المتصفح.' : 'التطبيق متصل بخادم خارجي وتُزامَن البيانات معه.'}</span>
+          <strong>إعدادات الخادم السحابي المشترك</strong>
+          <span>التطبيق متصل بقاعدة البيانات المشتركة عبر الإنترنت، ويمكنك فحص الاتصال أو ربطه بعنوان خادم آخر عند الحاجة.</span>
         </div>
       </div>
 
-      <form className="setting-add-form" onSubmit={submit}>
+      <div className="server-status-card">
+        <div className="server-status-meta">
+          <span className="server-status-badge">
+            <ShieldCheck size={15} />
+            {isDefaultCloudEndpoint ? 'الخادم السحابي الافتراضي نشط' : 'خادم مخصص متصل'}
+          </span>
+          <strong dir="ltr">{currentEndpoint}</strong>
+        </div>
+        <button
+          type="button"
+          className="button-secondary"
+          disabled={testing || saving}
+          onClick={() => handleTestConnection(value)}
+        >
+          <Server size={15} />
+          {testing ? 'جارٍ الفحص...' : 'اختبار الاتصال'}
+        </button>
+      </div>
+
+      <form className="setting-add-form server-settings-form" onSubmit={submit}>
         <label className="server-input-label">
           <span>عنوان API للخادم</span>
           <input
             type="text"
             dir="ltr"
             value={value}
-            onChange={(event) => { setValue(event.target.value); setConfirmSwitch(false) }}
-            placeholder="https://server.example/api"
+            onChange={(event) => {
+              setValue(event.target.value)
+              setConfirmSwitch(false)
+              setError('')
+              setTestResult('')
+            }}
+            placeholder="/api أو https://server.example/api"
             autoComplete="url"
           />
         </label>
-        <button type="submit" className="button-secondary"><Server size={15} />حفظ العنوان</button>
+        <div className="server-actions-row">
+          {value.trim() !== '/api' && (
+            <button
+              type="button"
+              className="button-plain"
+              disabled={saving || testing}
+              onClick={() => {
+                setValue('/api')
+                setConfirmSwitch(false)
+                setError('')
+                setTestResult('')
+              }}
+            >
+              استعادة الافتراضي (/api)
+            </button>
+          )}
+          <button type="submit" className="button-primary" disabled={saving || testing}>
+            <Check size={15} />
+            {saving ? 'جارٍ الحفظ...' : 'حفظ وتطبيق'}
+          </button>
+        </div>
       </form>
 
       {confirmSwitch && (
         <div className="inline-warning-box" role="alert">
-          <span>تغيير عنوان الخادم سيبدّل الحسابات والبيانات المعروضة. يُنصح بتصدير نسخة احتياطية أولاً.</span>
+          <span>تغيير عنوان الخادم سيبدّل الحسابات والبيانات المعروضة إلى الخادم الجديد.</span>
           <div className="inline-warning-actions">
             <button type="button" className="button-plain" onClick={() => setConfirmSwitch(false)}>إلغاء</button>
-            <button type="button" className="button-primary" onClick={applySave}>متابعة وتبديل الخادم</button>
+            <button type="button" className="button-primary" onClick={() => applySave(value.trim().replace(/\/+$/, '') || '/api')}>
+              متابعة وتبديل الخادم
+            </button>
           </div>
         </div>
       )}
 
-      <p className="setting-tip"><HardDrive size={15} />اترك العنوان فارغاً للعمل محلياً. عند استخدام خادم خارجي، أدخل عنوان HTTPS ينتهي بـ /api.</p>
+      {testResult && (
+        <p className="server-test-feedback" role="status">
+          <Check size={15} />
+          <span>{testResult}</span>
+        </p>
+      )}
       {error && <p className="login-error" role="alert">{error}</p>}
+
+      <p className="setting-tip">
+        <HardDrive size={15} />
+        استخدم <code>/api</code> للربط المباشر بقاعدة البيانات السحابية المشتركة، أو أدخل رابط <code>HTTPS</code> ينتهي بـ <code>/api</code> للربط بخادم مستقل.
+      </p>
     </div>
   )
 }
@@ -1362,7 +1443,7 @@ function QuerySettings({ queries, setQueries, workflowStages, notify }) {
   )
 }
 
-function BackupSettings({ caseCount, sessionCount, onExport, onImport, onLoadSampleData }) {
+function BackupSettings({ caseCount, sessionCount, onExport, onImport }) {
   const fileInput = useRef(null)
   return (
     <div className="setting-content backup-content">
@@ -1386,11 +1467,6 @@ function BackupSettings({ caseCount, sessionCount, onExport, onImport, onLoadSam
         <button type="button" className="button-secondary" onClick={() => fileInput.current?.click()}>
           <FileArchive size={15} />استعادة من ملف
         </button>
-        {caseCount === 0 && (
-          <button type="button" className="button-secondary" onClick={onLoadSampleData}>
-            <Sparkles size={15} />تحميل بيانات تجريبية
-          </button>
-        )}
         <input
           ref={fileInput}
           type="file"

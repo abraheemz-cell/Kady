@@ -1,10 +1,16 @@
 import { createHash, randomBytes, randomUUID, scryptSync, timingSafeEqual } from 'node:crypto'
-import { createUserRecord, findUserById, findUserByUsername } from './cloudSqlDb.js'
+import {
+  createSessionRecord,
+  createUserRecord,
+  deleteSessionRecord,
+  expireOldSessionRecords,
+  findSessionRecord,
+  findUserByUsername,
+} from './cloudSqlDb.js'
 import { normalizePermissions } from '../src/utils/permissions.js'
 
 const SESSION_TTL_MS = 24 * 60 * 60 * 1000
 const PASSWORD_LENGTH = 64
-const memorySessions = new Map()
 
 export function hashPassword(password, salt = randomBytes(16).toString('hex')) {
   return {
@@ -24,37 +30,27 @@ export function hashToken(token) {
   return createHash('sha256').update(token).digest('hex')
 }
 
-export function createSession(tokenHash, userId, expiresAt) {
-  memorySessions.set(tokenHash, { userId: String(userId), expiresAt })
+export async function createSession(tokenHash, userId, expiresAt) {
+  await createSessionRecord(tokenHash, userId, expiresAt)
+}
+
+export async function issueSessionToken(userId) {
+  const token = randomBytes(32).toString('base64url')
+  const expiresAt = Date.now() + SESSION_TTL_MS
+  await createSession(hashToken(token), userId, expiresAt)
+  return { token, expiresAt: new Date(expiresAt).toISOString() }
 }
 
 export async function findSession(tokenHash) {
-  const session = memorySessions.get(tokenHash)
-  if (!session) return null
-  if (Date.now() > session.expiresAt) {
-    memorySessions.delete(tokenHash)
-    return null
-  }
-  const user = await findUserById(session.userId)
-  if (!user || !user.active) return null
-  return {
-    id: String(user.id),
-    uid: user.uid,
-    username: user.username,
-    role: user.role,
-    permissions_json: user.permissionsJson,
-  }
+  return findSessionRecord(tokenHash)
 }
 
-export function deleteSession(tokenHash) {
-  memorySessions.delete(tokenHash)
+export async function deleteSession(tokenHash) {
+  await deleteSessionRecord(tokenHash)
 }
 
-export function expireOldSessions() {
-  const now = Date.now()
-  for (const [hash, session] of memorySessions.entries()) {
-    if (session.expiresAt <= now) memorySessions.delete(hash)
-  }
+export async function expireOldSessions() {
+  await expireOldSessionRecords()
 }
 
 export async function authenticate(username, password) {
@@ -63,12 +59,10 @@ export async function authenticate(username, password) {
   if (!user || !user.active || !verifyPassword(password, user.passwordSalt, user.passwordHash)) return null
 
   const permissions = normalizePermissions(user.permissionsJson, user.role)
-  const token = randomBytes(32).toString('base64url')
-  const expiresAt = Date.now() + SESSION_TTL_MS
-  createSession(hashToken(token), user.id, expiresAt)
+  const { token, expiresAt } = await issueSessionToken(user.id)
   return {
     token,
-    expiresAt: new Date(expiresAt).toISOString(),
+    expiresAt,
     user: { id: String(user.id), uid: user.uid, username: user.username, role: user.role, permissions },
   }
 }

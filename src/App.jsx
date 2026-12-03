@@ -3,15 +3,22 @@ import { ArrowDownToLine, Check, Gavel, Plus, RefreshCw } from 'lucide-react'
 import {
   configureServerEndpoint,
   createFirstAdmin,
+  deleteCaseRecord,
   getBootstrapStatus,
   getServerEndpoint,
   getWorkspace,
   isLocalMode,
   login as apiLogin,
-  loginWithGoogle,
   logout as apiLogout,
   restoreSession,
   saveWorkspace,
+  getChatUsers,
+  getChatMessages,
+  uploadChatAttachment,
+  sendChatMessage,
+  getSyncedNotifications,
+  markSyncedNotificationRead,
+  markAllSyncedNotificationsRead,
 } from './api.js'
 import { flushLocalDatabase, getLocalValue, removeLocalValue, setLocalValue } from './localDatabase.js'
 import {
@@ -27,7 +34,7 @@ import {
   addCustomFieldToState,
   applyCaseSaveToWorkspace,
   buildCasesCsv,
-  createSampleWorkspaceData,
+  deleteCaseFromWorkspace,
   filterAndSortCases,
   normalizeWorkspaceState,
   removeCustomFieldFromState,
@@ -40,7 +47,11 @@ import {
   diffNewAlertTriggers,
   formatSystemNotificationPayload,
   normalizeNotificationPrefs,
+  pruneDeletedCaseAlertIds,
+  mergeSyncedAndCourtAlerts,
 } from './utils/notifications.js'
+import { countUnreadChatNotifications } from './utils/chatLogic.js'
+import { useRealtimeSync } from './hooks/useRealtimeSync.js'
 import {
   dispatchPhoneNotification,
   getPhoneNotificationStatus,
@@ -51,7 +62,7 @@ import {
   syncScheduledPhoneReminders,
 } from './utils/phoneNotifications.js'
 import { usePWAInstall } from './hooks/usePWAInstall.js'
-import { formatDate, formatDateTime, formatLongArabicDate } from './utils/dateUtils.js'
+import { formatDate, formatDateTime, formatLongArabicDate, formatNumber } from './utils/dateUtils.js'
 import { ROLE_LABELS, canAccessControlPanel, getAvailableControlPanelTabs, normalizePermissions } from './utils/permissions.js'
 import { FirstAdminSetup, LoginScreen } from './components/AuthScreens.jsx'
 import { Sidebar } from './components/Sidebar.jsx'
@@ -61,6 +72,7 @@ import { CasesPage } from './components/CasesPage.jsx'
 import { SessionsPage } from './components/SessionsPage.jsx'
 import { LocationsPage } from './components/LocationsPage.jsx'
 import { ReportsPage } from './components/ReportsPage.jsx'
+import { ChatPage } from './components/ChatPage.jsx'
 import { AccessNotice, SettingsPage } from './components/SettingsPage.jsx'
 import { CaseDrawer } from './components/CaseDrawer.jsx'
 import { CaseModal, SessionModal } from './components/Modals.jsx'
@@ -136,7 +148,7 @@ function hydrateWorkspaceState(value, setters) {
 
 function App() {
   const localMode = isLocalMode()
-  const [serverEndpoint] = useState(getServerEndpoint)
+  const [serverEndpoint, setServerEndpoint] = useState(getServerEndpoint)
   const [cases, setCases] = useStoredState('qadaa-cases', [])
   const [sessions, setSessions] = useStoredState('qadaa-sessions', [])
   const [role, setRole] = useStoredState('qadaa-role', 'clerk')
@@ -182,6 +194,118 @@ function App() {
     needsHomeScreenForIOS: false,
   })
 
+  const [chatUsers, setChatUsers] = useState([])
+  const [chatRoomType, setChatRoomType] = useState('public')
+  const [chatSelectedPeerId, setChatSelectedPeerId] = useState(null)
+  const [chatMessages, setChatMessages] = useState([])
+  const [loadingChatMessages, setLoadingChatMessages] = useState(false)
+  const [syncedNotifications, setSyncedNotifications] = useState([])
+
+  const loadChatUsers = async () => {
+    if (!authenticated) return
+    try {
+      const users = await getChatUsers()
+      if (Array.isArray(users)) setChatUsers(users)
+    } catch {}
+  }
+
+  const loadChatMessages = async (roomType, peerId) => {
+    if (!authenticated) return
+    setLoadingChatMessages(true)
+    try {
+      const msgs = await getChatMessages({ roomType, peerId })
+      if (Array.isArray(msgs)) setChatMessages(msgs)
+    } catch {
+      setChatMessages([])
+    } finally {
+      setLoadingChatMessages(false)
+    }
+  }
+
+  useEffect(() => {
+    if (authenticated) {
+      loadChatUsers()
+      getSyncedNotifications().then((list) => {
+        if (Array.isArray(list)) setSyncedNotifications(list)
+      }).catch(() => {})
+    }
+  }, [authenticated])
+
+  useEffect(() => {
+    if (authenticated && activePage === 'chat') {
+      loadChatMessages(chatRoomType, chatSelectedPeerId)
+      loadChatUsers()
+    }
+  }, [authenticated, activePage, chatRoomType, chatSelectedPeerId])
+
+  const { connected: realtimeConnected, onlineUserIds } = useRealtimeSync({
+    authenticated,
+    onPresence: () => {
+      loadChatUsers()
+    },
+    onChatMessage: (message) => {
+      setChatMessages((prev) => {
+        if (prev.some((m) => m.id === message.id)) return prev
+        const isPublicMsg = message.roomType === 'public' && chatRoomType === 'public'
+        const isPrivateMsg = message.roomType === 'private' && chatRoomType === 'private' && (message.senderId === chatSelectedPeerId || message.recipientId === chatSelectedPeerId)
+        if (isPublicMsg || isPrivateMsg) {
+          return [...prev, message]
+        }
+        return prev
+      })
+    },
+    onNotificationCreated: (notification) => {
+      setSyncedNotifications((prev) => [notification, ...prev.filter((n) => n.id !== notification.id)])
+    },
+    onNotificationRead: (id) => {
+      setSyncedNotifications((prev) => prev.map((n) => n.id === id ? { ...n, read: true } : n))
+    },
+    onNotificationReadAll: (readIds) => {
+      const readSet = new Set(readIds)
+      setSyncedNotifications((prev) => prev.map((n) => readSet.has(n.id) ? { ...n, read: true } : n))
+    },
+    onWorkspaceUpdated: (payload) => {
+      if (payload?.workspace) {
+        hydrateWorkspaceState(payload.workspace, workspaceSettersRef.current)
+        notify('تم تحديث مساحة العمل تلقائياً من جهاز آخر')
+      }
+    },
+  })
+
+  async function handleSendChatMessage({ roomType, recipientId, body, attachments }) {
+    try {
+      const attachmentIds = []
+      for (const file of attachments) {
+        const uploaded = await uploadChatAttachment({
+          fileName: file.name,
+          mimeType: file.type || 'application/octet-stream',
+          dataBase64: file.dataBase64,
+        })
+        if (uploaded?.id) attachmentIds.push(uploaded.id)
+      }
+      const sent = await sendChatMessage({ roomType, recipientId, body, attachmentIds })
+      if (sent) {
+        setChatMessages((prev) => {
+          if (prev.some((m) => m.id === sent.id)) return prev
+          return [...prev, sent]
+        })
+      }
+    } catch (err) {
+      notify(err.message || 'تعذر إرسال الرسالة')
+    }
+  }
+
+  const handleSelectChatNotification = ({ roomType, peerId }) => {
+    setActivePage('chat')
+    if (roomType === 'private' && peerId) {
+      setChatRoomType('private')
+      setChatSelectedPeerId(peerId)
+    } else {
+      setChatRoomType('public')
+      setChatSelectedPeerId(null)
+    }
+  }
+
   const pwaInstall = usePWAInstall()
   const pushedAlertIdsRef = useRef([])
   const initialAlertSyncDoneRef = useRef(false)
@@ -204,6 +328,7 @@ function App() {
   const remoteVersionRef = useRef(null)
   const lastSavedSignatureRef = useRef('')
   const syncQueueRef = useRef(Promise.resolve())
+  const syncTimerRef = useRef(null)
   const syncPausedRef = useRef(false)
   const syncInFlightRef = useRef(false)
 
@@ -293,22 +418,9 @@ function App() {
     }
     setCurrentUser(result.user)
     setRole(result.user.role)
+    if (!localMode) setHasLegacyData(false)
     syncPausedRef.current = false
     setSyncStatus(localMode ? 'local' : 'synced')
-    setAuthenticated(true)
-  }
-
-  async function handleGoogleLogin(idToken) {
-    setAuthError('')
-    const result = await loginWithGoogle(idToken)
-    const state = normalizeWorkspaceState(result.state)
-    hydrateWorkspaceState(result.state, workspaceSettersRef.current)
-    remoteVersionRef.current = result.version
-    lastSavedSignatureRef.current = JSON.stringify(state)
-    setCurrentUser(result.user)
-    setRole(result.user.role)
-    syncPausedRef.current = false
-    setSyncStatus('synced')
     setAuthenticated(true)
   }
 
@@ -322,10 +434,17 @@ function App() {
       remoteVersionRef.current = null
       lastSavedSignatureRef.current = workspaceSignature
     } else if (cases.length || sessions.length) {
-      const localState = readLocalWorkspaceBackup()
-      const saved = await saveWorkspace(localState, result.version)
-      remoteVersionRef.current = saved.version
-      lastSavedSignatureRef.current = JSON.stringify(normalizeWorkspaceState(localState))
+      try {
+        const localState = readLocalWorkspaceBackup()
+        const saved = await saveWorkspace(localState, result.version)
+        remoteVersionRef.current = saved.version
+        lastSavedSignatureRef.current = JSON.stringify(normalizeWorkspaceState(localState))
+      } catch {
+        const state = normalizeWorkspaceState(result.state)
+        hydrateWorkspaceState(result.state, workspaceSettersRef.current)
+        remoteVersionRef.current = result.version
+        lastSavedSignatureRef.current = JSON.stringify(state)
+      }
     } else {
       const state = normalizeWorkspaceState(result.state)
       hydrateWorkspaceState(result.state, workspaceSettersRef.current)
@@ -333,12 +452,14 @@ function App() {
       lastSavedSignatureRef.current = JSON.stringify(state)
     }
     syncPausedRef.current = false
+    if (!localMode) setHasLegacyData(false)
     setSyncStatus(localMode ? 'local' : 'synced')
     setAuthenticated(true)
   }
 
   async function saveEndpoint(value) {
-    configureServerEndpoint(value)
+    const updated = configureServerEndpoint(value)
+    setServerEndpoint(updated)
     await flushLocalDatabase()
     window.location.reload()
   }
@@ -382,6 +503,7 @@ function App() {
       if (!localMode) {
         setCases([])
         setSessions([])
+        setHasLegacyData(false)
       }
       removeLocalValue('qadaa-authenticated')
     }
@@ -435,33 +557,34 @@ function App() {
       return () => { active = false }
     }
 
-    getBootstrapStatus()
-      .then((result) => {
-        if (active) setSetupRequired(result.setupRequired)
-      })
-      .catch(() => {})
-
-    restoreSession()
-      .then((result) => {
-        if (!active || !result) return
-        const state = normalizeWorkspaceState(result.state)
-        hydrateWorkspaceState(result.state, workspaceSettersRef.current)
-        setCurrentUser(result.user)
-        setRole(result.user.role)
-        remoteVersionRef.current = result.version
-        lastSavedSignatureRef.current = JSON.stringify(state)
-        syncPausedRef.current = false
-        setSyncStatus('synced')
-        setAuthenticated(true)
-      })
-      .catch((error) => {
-        if (!active) return
-        setSyncStatus('offline')
-        if (error.status !== 401) setAuthError(error.message)
-      })
-      .finally(() => {
-        if (active) setAuthReady(true)
-      })
+    Promise.all([
+      getBootstrapStatus()
+        .then((result) => {
+          if (active) setSetupRequired(result.setupRequired)
+        })
+        .catch(() => {}),
+      restoreSession()
+        .then((result) => {
+          if (!active || !result) return
+          const state = normalizeWorkspaceState(result.state)
+          hydrateWorkspaceState(result.state, workspaceSettersRef.current)
+          setCurrentUser(result.user)
+          setRole(result.user.role)
+          remoteVersionRef.current = result.version
+          lastSavedSignatureRef.current = JSON.stringify(state)
+          setHasLegacyData(false)
+          syncPausedRef.current = false
+          setSyncStatus('synced')
+          setAuthenticated(true)
+        })
+        .catch((error) => {
+          if (!active) return
+          setSyncStatus('offline')
+          if (error.status !== 401) setAuthError(error.message)
+        }),
+    ]).finally(() => {
+      if (active) setAuthReady(true)
+    })
 
     return () => { active = false }
   }, [localMode, setRole])
@@ -498,8 +621,10 @@ function App() {
   })
 
   const normalizedNotificationPrefs = normalizeNotificationPrefs(notificationPrefs)
-  const alerts = buildCourtAlerts(cases, sessions, activeCourt, normalizedNotificationPrefs, dismissedAlertIds)
+  const courtAlerts = buildCourtAlerts(cases, sessions, activeCourt, normalizedNotificationPrefs, dismissedAlertIds)
+  const alerts = mergeSyncedAndCourtAlerts(courtAlerts, syncedNotifications, normalizedNotificationPrefs)
   const unreadAlertsCount = alerts.filter((alert) => !alert.read).length
+  const unreadChatCount = countUnreadChatNotifications(syncedNotifications)
 
   function markAlertRead(alertId) {
     if (!alertId) return
@@ -667,8 +792,16 @@ function App() {
 
   useEffect(() => {
     if (!authenticated || syncPausedRef.current || remoteVersionRef.current === null || workspaceSignature === lastSavedSignatureRef.current) return undefined
-    const timer = window.setTimeout(() => syncWorkspace(latestWorkspaceRef.current), 450)
-    return () => window.clearTimeout(timer)
+    syncTimerRef.current = window.setTimeout(() => {
+      syncTimerRef.current = null
+      syncWorkspace(latestWorkspaceRef.current)
+    }, 450)
+    return () => {
+      if (syncTimerRef.current) {
+        window.clearTimeout(syncTimerRef.current)
+        syncTimerRef.current = null
+      }
+    }
   }, [authenticated, workspaceSignature])
 
   useEffect(() => {
@@ -945,10 +1078,83 @@ function App() {
       notify('لا يملك حسابك صلاحية حذف القضايا')
       return
     }
-    setCases((items) => items.filter((item) => item.id !== caseId))
-    setSessions((items) => items.filter((session) => session.caseId !== caseId))
+    const result = deleteCaseFromWorkspace({ cases, sessions, caseId })
+    if (!result.ok) {
+      notify(result.error)
+      return
+    }
+
+    const hadUnsavedChanges = workspaceSignature !== lastSavedSignatureRef.current
+    if (syncTimerRef.current) {
+      window.clearTimeout(syncTimerRef.current)
+      syncTimerRef.current = null
+    }
+
+    const nextSnapshot = {
+      ...latestWorkspaceRef.current,
+      cases: result.cases,
+      sessions: result.sessions,
+    }
+    latestWorkspaceRef.current = nextSnapshot
+
+    setCases(result.cases)
+    setSessions(result.sessions)
+    setDismissedAlertIds((prev) => pruneDeletedCaseAlertIds(prev, caseId, result.removedSessionIds))
+    pushedAlertIdsRef.current = pruneDeletedCaseAlertIds(pushedAlertIdsRef.current, caseId, result.removedSessionIds)
     if (selectedId === caseId) setSelectedId(null)
-    notify('تم حذف القضية والجلسات المرتبطة بها')
+    if (modal?.caseId === caseId || modal?.session?.caseId === caseId) setModal(null)
+
+    if (!localMode && authenticated && !syncPausedRef.current && remoteVersionRef.current !== null) {
+      syncQueueRef.current = syncQueueRef.current.then(async () => {
+        syncInFlightRef.current = true
+        setSyncStatus('syncing')
+        try {
+          if (!hadUnsavedChanges) {
+            const response = await deleteCaseRecord(caseId)
+            const normalized = normalizeWorkspaceState(response.state)
+            remoteVersionRef.current = response.version
+            lastSavedSignatureRef.current = JSON.stringify(normalized)
+            setSyncStatus('synced')
+          } else {
+            const saved = await saveWorkspace(nextSnapshot, remoteVersionRef.current)
+            remoteVersionRef.current = saved.version
+            lastSavedSignatureRef.current = JSON.stringify(normalizeWorkspaceState(nextSnapshot))
+            setSyncStatus('synced')
+          }
+        } catch (error) {
+          if (error.status === 404) {
+            try {
+              const saved = await saveWorkspace(nextSnapshot, remoteVersionRef.current)
+              remoteVersionRef.current = saved.version
+              lastSavedSignatureRef.current = JSON.stringify(normalizeWorkspaceState(nextSnapshot))
+              setSyncStatus('synced')
+            } catch (fallbackError) {
+              if (fallbackError.status === 409) {
+                syncPausedRef.current = true
+                keepConflictCopy(nextSnapshot)
+                setSyncStatus('conflict')
+              } else {
+                setSyncStatus('offline')
+              }
+            }
+          } else if (error.status === 409) {
+            syncPausedRef.current = true
+            keepConflictCopy(nextSnapshot)
+            setSyncStatus('conflict')
+            notify('تغيرت بيانات على جهاز آخر؛ حُفظت تعديلات هذا الجهاز كنسخة استعادة.')
+          } else {
+            setSyncStatus('offline')
+          }
+        } finally {
+          syncInFlightRef.current = false
+        }
+      }).catch(() => setSyncStatus('offline'))
+    }
+
+    const removedSessionsCount = result.removedSessionIds.length
+    notify(removedSessionsCount > 0
+      ? `تم حذف القضية و${formatNumber(removedSessionsCount)} جلسات وجميع السجلات المرتبطة بها`
+      : 'تم حذف القضية وجميع السجلات المرتبطة بها')
   }
 
   function saveSession(values, existingSessionId) {
@@ -1019,21 +1225,6 @@ function App() {
       updateCase(target.caseId, { session: nextForCase?.date || '' }, 'حذف موعد جلسة من الأجندة')
     }
     notify('تم حذف الجلسة')
-  }
-
-  function loadSampleData() {
-    if (!canCreateCase && !canManageSettings) {
-      notify('لا يملك حسابك صلاحية إضافة بيانات جديدة')
-      return
-    }
-    if (cases.length > 0) {
-      notify('توجد قضايا مسجلة بالفعل')
-      return
-    }
-    const sample = createSampleWorkspaceData()
-    setCases(sample.cases)
-    setSessions(sample.sessions)
-    notify('تم تحميل بيانات تجريبية للمعاينة')
   }
 
   function exportReport() {
@@ -1115,10 +1306,7 @@ function App() {
     return (
       <FirstAdminSetup
         onCreate={handleCreateFirstAdmin}
-        onGoogleLogin={handleGoogleLogin}
         localMode={localMode}
-        serverEndpoint={serverEndpoint}
-        onConfigureEndpoint={saveEndpoint}
       />
     )
   }
@@ -1127,13 +1315,10 @@ function App() {
     return (
       <LoginScreen
         onLogin={handleLogin}
-        onGoogleLogin={handleGoogleLogin}
         authError={authError}
         hasLegacyData={hasLegacyData}
         onExportLegacy={exportLegacyData}
         localMode={localMode}
-        serverEndpoint={serverEndpoint}
-        onConfigureEndpoint={saveEndpoint}
       />
     )
   }
@@ -1153,6 +1338,7 @@ function App() {
         }}
         canViewReports={canViewReports}
         canOpenControlPanel={canOpenControlPanel}
+        unreadChatCount={unreadChatCount}
         roleLabel={roleLabel}
         currentUser={currentUser}
         onLogout={handleLogout}
@@ -1182,9 +1368,25 @@ function App() {
           onOpenNotificationSettings={handleOpenNotificationSettings}
           onSendTestNotification={handleSendTestNotification}
           onNotify={notify}
-          onMarkAlertRead={markAlertRead}
-          onMarkAllAlertsRead={markAllAlertsRead}
+          onMarkAlertRead={async (id, source) => {
+            if (source === 'synced') {
+              try {
+                await markSyncedNotificationRead(id)
+                setSyncedNotifications((prev) => prev.map((n) => n.id === id ? { ...n, read: true } : n))
+              } catch {}
+            } else {
+              markAlertRead(id)
+            }
+          }}
+          onMarkAllAlertsRead={async () => {
+            try {
+              await markAllSyncedNotificationsRead()
+              setSyncedNotifications((prev) => prev.map((n) => ({ ...n, read: true })))
+            } catch {}
+            markAllAlertsRead()
+          }}
           onSelectAlertCase={(caseId) => setSelectedId(caseId)}
+          onSelectChatNotification={handleSelectChatNotification}
           pwaInstall={pwaInstall}
           roleLabel={roleLabel}
           onLogout={handleLogout}
@@ -1256,10 +1458,8 @@ function App() {
               canCreateCase={canCreateCase}
               canManageSessions={canManageSessions}
               canViewReports={canViewReports}
-              canLoadSampleData={canCreateCase || canManageSettings}
               onNewCase={() => setModal({ type: 'case' })}
               onScheduleSession={() => setModal({ type: 'session' })}
-              onLoadSampleData={loadSampleData}
             />
           )}
 
@@ -1311,6 +1511,31 @@ function App() {
               onMove={moveFile}
               onSelect={setSelectedId}
               canMoveFiles={canMoveFiles}
+            />
+          )}
+
+          {activePage === 'chat' && (
+            <ChatPage
+              currentUser={currentUser}
+              chatUsers={chatUsers}
+              onlineUserIds={onlineUserIds}
+              realtimeConnected={realtimeConnected}
+              roomType={chatRoomType}
+              selectedPeerId={chatSelectedPeerId}
+              messages={chatMessages}
+              loadingMessages={loadingChatMessages}
+              syncedNotifications={syncedNotifications}
+              onSelectPublicRoom={() => {
+                setChatRoomType('public')
+                setChatSelectedPeerId(null)
+              }}
+              onSelectPrivatePeer={(peerId) => {
+                setChatRoomType('private')
+                setChatSelectedPeerId(peerId)
+              }}
+              onRefreshUsers={loadChatUsers}
+              onSendMessage={handleSendChatMessage}
+              onNotify={notify}
             />
           )}
 
@@ -1377,7 +1602,6 @@ function App() {
               sessionCount={sessions.length}
               onExportBackup={exportBackup}
               onImportBackup={importBackup}
-              onLoadSampleData={loadSampleData}
               notify={notify}
             />
           )}
@@ -1388,9 +1612,10 @@ function App() {
         </main>
 
         <footer className="workspace-footer">
-          <span>نظام إدارة القضايا والجلسات</span>
-          <span>{activeCourt}</span>
-          <span className="tabular-nums">نسخة 1.0</span>
+          <span className="workspace-copyright">
+            نظام حركة ملفات محكمة حجة الابتدائية فكرة أ/مراد الشمري وأ/ أسامة البشاري تصميم وإعداد م/ ابراهيم زهير
+          </span>
+          <span>{activeCourt} · <span className="tabular-nums">نسخة 1.0</span></span>
         </footer>
       </div>
 

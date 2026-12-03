@@ -1,12 +1,17 @@
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import {
+  HIJRI_MONTHS,
   formatDate,
+  formatHijriDate,
   formatNumber,
+  getHijriDaysInMonth,
+  getHijriParts,
   getLastMonths,
   getTodayIso,
   getWeekDays,
   getWeekStartIso,
+  hijriToGregorianIso,
   shiftDateIso,
 } from './dateUtils.js'
 
@@ -42,5 +47,22 @@ describe('dateUtils', () => {
     assert.equal(formatNumber(0), '0')
     assert.equal(formatNumber(143), '143')
     assert.equal(formatDate(''), 'غير محدد')
+    assert.equal(formatHijriDate(''), 'غير محدد')
+  })
+
+  it('converts between Gregorian ISO dates and Hijri Umm al-Qura dates accurately', () => {
+    assert.equal(HIJRI_MONTHS.length, 12)
+    const parts = getHijriParts('2026-12-03')
+    assert.deepEqual(parts, { year: 1448, month: 6, day: 23 })
+    assert.equal(formatHijriDate('2026-12-03'), '23 جمادى الآخرة 1448 هـ')
+
+    const roundTrip = hijriToGregorianIso(parts.year, parts.month, parts.day)
+    assert.equal(roundTrip, '2026-12-03')
+
+    const anotherIso = hijriToGregorianIso(1447, 9, 1) // 1 Ramadan 1447
+    assert.deepEqual(getHijriParts(anotherIso), { year: 1447, month: 9, day: 1 })
+
+    const daysInMonth = getHijriDaysInMonth(1448, 6)
+    assert.ok(daysInMonth === 29 || daysInMonth === 30)
   })
 })

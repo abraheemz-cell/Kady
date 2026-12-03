@@ -10,6 +10,8 @@ import {
   Copy,
   Download,
   Gavel,
+  Lock,
+  MessageSquare,
   RefreshCw,
   Settings,
   SlidersHorizontal,
@@ -31,6 +33,7 @@ export function NotificationCenter({
   onMarkAlertRead,
   onMarkAllRead,
   onSelectAlertCase,
+  onSelectChatNotification,
   pwaInstall,
   onNotify,
 }) {
@@ -377,6 +380,30 @@ export function NotificationCenter({
                 <label>
                   <input
                     type="checkbox"
+                    checked={prefs.notifyPublicChat}
+                    onChange={(event) => onChangePrefs({ ...prefs, notifyPublicChat: event.target.checked })}
+                  />
+                  <span>إشعارات الدردشة العامة</span>
+                </label>
+                <label>
+                  <input
+                    type="checkbox"
+                    checked={prefs.notifyPrivateChat}
+                    onChange={(event) => onChangePrefs({ ...prefs, notifyPrivateChat: event.target.checked })}
+                  />
+                  <span>إشعارات الدردشة الخاصة</span>
+                </label>
+                <label>
+                  <input
+                    type="checkbox"
+                    checked={prefs.notifyWorkspaceSync}
+                    onChange={(event) => onChangePrefs({ ...prefs, notifyWorkspaceSync: event.target.checked })}
+                  />
+                  <span>تزامن تنبيهات المستخدمين</span>
+                </label>
+                <label>
+                  <input
+                    type="checkbox"
                     checked={prefs.vibrate}
                     onChange={(event) => onChangePrefs({ ...prefs, vibrate: event.target.checked })}
                   />
@@ -405,9 +432,16 @@ export function NotificationCenter({
                     type="button"
                     className="notification-item"
                     onClick={() => {
-                      onMarkAlertRead(alert.id)
+                      onMarkAlertRead(alert.id, alert.source)
                       setOpen(false)
-                      onSelectAlertCase(alert.caseId)
+                      if (alert.chatRoomType) {
+                        onSelectChatNotification?.({
+                          roomType: alert.chatRoomType,
+                          peerId: alert.chatPeerId,
+                        })
+                      } else if (alert.caseId) {
+                        onSelectAlertCase?.(alert.caseId)
+                      }
                     }}
                   >
                     <span className={`notif-type ${alert.type}`}>
@@ -415,7 +449,13 @@ export function NotificationCenter({
                         ? <CalendarDays size={14} />
                         : alert.type === 'urgent'
                           ? <AlertTriangle size={14} />
-                          : <Gavel size={14} />}
+                          : alert.type === 'chat-private'
+                            ? <Lock size={14} />
+                            : alert.type === 'chat-public'
+                              ? <MessageSquare size={14} />
+                              : alert.type === 'workspace'
+                                ? <RefreshCw size={14} />
+                                : <Gavel size={14} />}
                     </span>
                     <div>
                       <strong>{alert.title}</strong>
@@ -428,7 +468,7 @@ export function NotificationCenter({
                       className="icon-button notif-mark-read"
                       title="تحديد كمقروء"
                       aria-label={`تحديد ${alert.title} كمقروء`}
-                      onClick={() => onMarkAlertRead(alert.id)}
+                      onClick={() => onMarkAlertRead(alert.id, alert.source)}
                     >
                       <Check size={13} />
                     </button>

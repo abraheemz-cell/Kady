@@ -7,6 +7,8 @@ import {
   diffNewAlertTriggers,
   formatSystemNotificationPayload,
   getBrowserSettingsGuidance,
+  isSyncedNotificationEnabled,
+  mergeSyncedAndCourtAlerts,
   normalizeNotificationPrefs,
 } from './notifications.js'
 
@@ -89,4 +91,26 @@ test('builds tailored notification settings guidance for native Android, mobile,
   assert.equal(edgeDesktop.platform, 'desktop-edge')
   assert.equal(edgeDesktop.settingsUrl, 'edge://settings/content/notifications')
 })
+
+test('filters and merges synced chat and workspace notifications with court alerts', () => {
+  const courtAlerts = [
+    { id: 'c1', type: 'session', priority: 'high', title: 'جلسة اليوم', detail: 'تفاصيل', caseId: '1', read: false },
+  ]
+  const synced = [
+    { id: 's1', category: 'chat_public', title: 'رسالة عامة', body: 'مرحباً', chatRoomType: 'public', read: false, createdAt: '2026-12-03T10:00:00Z' },
+    { id: 's2', category: 'chat_private', title: 'رسالة خاصة', body: 'عاجل', chatRoomType: 'private', chatPeerId: 2, read: false, createdAt: '2026-12-03T10:05:00Z' },
+    { id: 's3', category: 'workspace', title: 'تحديث قضية', body: 'بواسطة أحمد', caseId: '1', read: true, createdAt: '2026-12-03T09:00:00Z' },
+  ]
+  assert.equal(isSyncedNotificationEnabled(synced[0], { notifyPublicChat: false }), false)
+  assert.equal(isSyncedNotificationEnabled(synced[1], { notifyPrivateChat: true }), true)
+
+  const merged = mergeSyncedAndCourtAlerts(courtAlerts, synced, {
+    notifyPublicChat: false,
+    notifyPrivateChat: true,
+    notifyWorkspaceSync: true,
+  })
+  assert.deepEqual(merged.map((m) => m.id), ['s2', 'c1', 's3'])
+  assert.equal(merged[0].type, 'chat-private')
+})
+
 

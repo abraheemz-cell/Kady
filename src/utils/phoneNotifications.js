@@ -146,7 +146,17 @@ export async function requestPhoneNotificationAccess() {
   }
 }
 
-export async function dispatchPhoneNotification({ title, body, tag = 'court-alert', caseId = '', vibrate = true, onOpenCase } = {}) {
+export async function dispatchPhoneNotification({
+  title,
+  body,
+  tag = 'court-alert',
+  caseId = '',
+  chatRoomType = '',
+  chatPeerId = '',
+  vibrate = true,
+  onOpenCase,
+  onOpenChat,
+} = {}) {
   if (!title) return false
 
   if (isNativeMobilePlatform()) {
@@ -160,7 +170,7 @@ export async function dispatchPhoneNotification({ title, body, tag = 'court-aler
             title,
             body: body || '',
             channelId: 'court-alerts',
-            extra: { caseId },
+            extra: { caseId, chatRoomType, chatPeerId },
           },
         ],
       })
@@ -192,7 +202,7 @@ export async function dispatchPhoneNotification({ title, body, tag = 'court-aler
     tag,
     renotify: true,
     vibrate: vibrate ? [180, 80, 180] : undefined,
-    data: { caseId },
+    data: { caseId, chatRoomType, chatPeerId },
   }
 
   try {
@@ -209,7 +219,11 @@ export async function dispatchPhoneNotification({ title, body, tag = 'court-aler
     const notice = new window.Notification(title, options)
     notice.onclick = () => {
       window.focus?.()
-      if (caseId && onOpenCase) onOpenCase(caseId)
+      if (chatRoomType && onOpenChat) {
+        onOpenChat({ roomType: chatRoomType, peerId: chatPeerId })
+      } else if (caseId && onOpenCase) {
+        onOpenCase(caseId)
+      }
       notice.close()
     }
     return true
@@ -244,7 +258,7 @@ export async function syncScheduledPhoneReminders(sessions = [], prefs) {
   }
 }
 
-export function subscribePhoneNotificationClicks(onOpenCase) {
+export function subscribePhoneNotificationClicks(onOpenNotification) {
   if (typeof window === 'undefined') return () => {}
 
   const cleanups = []
@@ -252,7 +266,13 @@ export function subscribePhoneNotificationClicks(onOpenCase) {
   if ('serviceWorker' in navigator && !isNativeMobilePlatform()) {
     const handleMessage = (event) => {
       if (event.data?.type === 'OPEN_CASE' && event.data.caseId) {
-        onOpenCase(event.data.caseId)
+        onOpenNotification({ caseId: event.data.caseId })
+      } else if (event.data?.type === 'OPEN_NOTIFICATION') {
+        onOpenNotification({
+          caseId: event.data.caseId || '',
+          chatRoomType: event.data.chatRoomType || '',
+          chatPeerId: event.data.chatPeerId || '',
+        })
       }
     }
     navigator.serviceWorker.addEventListener('message', handleMessage)
@@ -262,8 +282,14 @@ export function subscribePhoneNotificationClicks(onOpenCase) {
   if (isNativeMobilePlatform()) {
     let listenerHandle = null
     LocalNotifications.addListener('localNotificationActionPerformed', (action) => {
-      const caseId = action?.notification?.extra?.caseId
-      if (caseId) onOpenCase(caseId)
+      const extra = action?.notification?.extra || {}
+      if (extra.caseId || extra.chatRoomType) {
+        onOpenNotification({
+          caseId: extra.caseId || '',
+          chatRoomType: extra.chatRoomType || '',
+          chatPeerId: extra.chatPeerId || '',
+        })
+      }
     }).then((handle) => {
       listenerHandle = handle
     }).catch(() => {})

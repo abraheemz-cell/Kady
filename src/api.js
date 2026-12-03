@@ -7,28 +7,70 @@ const endpointKey = 'qadaa-server-endpoint'
 const defaultApiBase = (import.meta.env?.VITE_API_BASE_URL || '/api').replace(/\/$/, '')
 
 export function getServerEndpoint() {
-  return getLocalValue(endpointKey) ?? defaultApiBase
+  return getLocalValue(endpointKey) || defaultApiBase
 }
 
 export function isLocalMode() {
-  return getServerEndpoint() === ''
+  return false
+}
+
+export function validateServerEndpoint(value) {
+  const endpoint = String(value ?? '').trim().replace(/\/+$/, '')
+  if (!endpoint || endpoint === '/api') return '/api'
+  let parsed
+  try {
+    parsed = new URL(endpoint)
+  } catch {
+    throw new Error('أدخل عنواناً صالحاً للخادم (مثل /api أو رابط HTTPS ينتهي بـ /api).')
+  }
+  const localHost = ['localhost', '127.0.0.1'].includes(parsed.hostname)
+  if ((parsed.protocol !== 'https:' && !(localHost && parsed.protocol === 'http:')) || !parsed.pathname.replace(/\/$/, '').endsWith('/api') || parsed.search || parsed.hash) {
+    throw new Error('يجب أن يستخدم عنوان الخادم HTTPS وينتهي مساره بـ /api.')
+  }
+  return endpoint
 }
 
 export function configureServerEndpoint(value) {
-  const endpoint = value.trim().replace(/\/+$/, '')
-  if (endpoint && endpoint !== '/api') {
-    let parsed
-    try {
-      parsed = new URL(endpoint)
-    } catch {
-      throw new Error('أدخل عنواناً صالحاً للخادم.')
-    }
-    const localHost = ['localhost', '127.0.0.1'].includes(parsed.hostname)
-    if ((parsed.protocol !== 'https:' && !(localHost && parsed.protocol === 'http:')) || !parsed.pathname.replace(/\/$/, '').endsWith('/api') || parsed.search || parsed.hash) {
-      throw new Error('يجب أن يستخدم عنوان الخادم HTTPS وينتهي مساره بـ /api.')
-    }
+  const normalized = validateServerEndpoint(value)
+  if (normalized === defaultApiBase) {
+    removeLocalValue(endpointKey)
+  } else {
+    setLocalValue(endpointKey, normalized)
   }
-  setLocalValue(endpointKey, endpoint)
+  return normalized
+}
+
+export async function testServerConnection(value) {
+  const endpoint = validateServerEndpoint(value || getServerEndpoint())
+  const startedAt = typeof performance !== 'undefined' ? performance.now() : Date.now()
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null
+  const timer = controller ? setTimeout(() => controller.abort(), 8000) : null
+  try {
+    const response = await fetch(`${endpoint}/health`, {
+      method: 'GET',
+      cache: 'no-store',
+      ...(controller ? { signal: controller.signal } : {}),
+    })
+    if (!response.ok) {
+      throw new Error(`استجاب الخادم برمز خطأ (${response.status}).`)
+    }
+    const payload = await response.json().catch(() => null)
+    if (!payload || payload.status !== 'ok') {
+      throw new Error('استجابة الخادم غير مكتملة.')
+    }
+    const elapsed = Math.max(1, Math.round((typeof performance !== 'undefined' ? performance.now() : Date.now()) - startedAt))
+    return { ok: true, endpoint, latencyMs: elapsed, time: payload.time }
+  } catch (error) {
+    if (error?.name === 'AbortError') {
+      throw new Error('انتهت مهلة الاتصال بالخادم. تحقق من العنوان والشبكة.')
+    }
+    if (error instanceof Error && error.message && !error.message.includes('fetch')) {
+      throw error
+    }
+    throw new Error('تعذر الوصول إلى الخادم المحدد. تحقق من العنوان واتصال الشبكة.')
+  } finally {
+    if (timer) clearTimeout(timer)
+  }
 }
 
 async function request(path, options = {}) {
@@ -85,15 +127,6 @@ export async function login(username, password) {
   return result
 }
 
-export async function loginWithGoogle(idToken) {
-  const result = await request('/auth/google', {
-    method: 'POST',
-    body: JSON.stringify({ idToken }),
-  })
-  await Preferences.set({ key: tokenKey, value: result.token })
-  return result
-}
-
 export async function restoreSession() {
   if (isLocalMode()) return restoreLocalSession()
   const { value: token } = await Preferences.get({ key: tokenKey })
@@ -116,6 +149,10 @@ export function saveWorkspace(state, expectedVersion) {
 
 export function getWorkspace() {
   return request('/state')
+}
+
+export function deleteCaseRecord(caseId) {
+  return request(`/cases/${encodeURIComponent(caseId)}`, { method: 'DELETE' })
 }
 
 export function listUsers() {
@@ -154,4 +191,78 @@ export async function logout() {
   } finally {
     await Preferences.remove({ key: tokenKey })
   }
+}
+
+export async function getSessionToken() {
+  const { value } = await Preferences.get({ key: tokenKey })
+  return value || ''
+}
+
+export function getWebSocketUrl() {
+  const apiBase = getServerEndpoint()
+  if (!apiBase || apiBase.startsWith('/')) {
+    if (typeof window === 'undefined') return 'ws://localhost:3000/ws'
+    const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
+    return `${proto}//${window.location.host}/ws`
+  }
+  const parsed = new URL(apiBase)
+  const proto = parsed.protocol === 'https:' ? 'wss:' : 'ws:'
+  const prefix = parsed.pathname.replace(/\/api\/?$/, '')
+  return `${proto}//${parsed.host}${prefix}/ws`
+}
+
+export function getChatUsers() {
+  return request('/chat/users')
+}
+
+export function getChatMessages({ roomType = 'public', peerId = null } = {}) {
+  const params = new URLSearchParams({ roomType })
+  if (roomType === 'private' && peerId) {
+    params.set('peerId', String(peerId))
+  }
+  return request(`/chat/messages?${params.toString()}`)
+}
+
+export function uploadChatAttachment({ fileName, mimeType, dataBase64 }) {
+  return request('/chat/attachments', {
+    method: 'POST',
+    body: JSON.stringify({ fileName, mimeType, dataBase64 }),
+  })
+}
+
+export function sendChatMessage({ roomType = 'public', recipientId = null, body = '', attachmentIds = [] }) {
+  return request('/chat/messages', {
+    method: 'POST',
+    body: JSON.stringify({ roomType, recipientId, body, attachmentIds }),
+  })
+}
+
+export async function fetchChatAttachmentBlob(attachmentId) {
+  const apiBase = getServerEndpoint()
+  const token = await getSessionToken()
+  const response = await fetch(`${apiBase}/chat/attachments/${encodeURIComponent(attachmentId)}`, {
+    method: 'GET',
+    headers: token ? { Authorization: `Bearer ${token}` } : {},
+  })
+  if (!response.ok) {
+    throw new Error('تعذر تحميل الملف المرفق.')
+  }
+  const blob = await response.blob()
+  return { blob, url: URL.createObjectURL(blob) }
+}
+
+export function getSyncedNotifications() {
+  return request('/notifications')
+}
+
+export function markSyncedNotificationRead(notificationId) {
+  return request(`/notifications/${encodeURIComponent(notificationId)}/read`, {
+    method: 'POST',
+  })
+}
+
+export function markAllSyncedNotificationsRead() {
+  return request('/notifications/read-all', {
+    method: 'POST',
+  })
 }

@@ -6,33 +6,77 @@ import express from 'express'
 import rateLimit from 'express-rate-limit'
 import helmet from 'helmet'
 import { authenticate, deleteSession, expireOldSessions, findSession, hashToken, provisionUser } from './auth.js'
-import { deleteUserRecord, findOrCreateFirebaseUser, findUserById, getWorkspaceState, hasUsers, listUsers, recordAudit, replaceWorkspaceState, updateUserRecord } from './cloudSqlDb.js'
-import { adminAuth } from './firebase-admin.js'
+import {
+  closePool,
+  createChatMessage,
+  createSyncedNotification,
+  deleteCaseCascade,
+  deleteUserRecord,
+  findUserById,
+  getChatAttachmentForUser,
+  getWorkspaceState,
+  hasUsers,
+  listChatDirectoryUsers,
+  listChatMessages,
+  listSyncedNotificationsForUser,
+  listUsers,
+  markAllSyncedNotificationsRead,
+  markSyncedNotificationRead,
+  recordAudit,
+  replaceWorkspaceState,
+  saveChatAttachment,
+  updateUserRecord,
+} from './cloudSqlDb.js'
+import { createRealtimeHub } from './realtime.js'
+import { MAX_CHAT_ATTACHMENT_BYTES, isSafeImageMime, summarizeWorkspaceMutation } from '../src/utils/chatLogic.js'
 import { ROLE_LABELS, normalizePermissions } from '../src/utils/permissions.js'
 
 const rootDir = resolve(fileURLToPath(new URL('..', import.meta.url)))
 const distDir = resolve(rootDir, 'dist')
-const port = 3000
+const envPort = Number(process.env.PORT)
+const nginxPort = Number(process.env.NGINX_PORT || 8080)
+const port = envPort && envPort !== nginxPort ? envPort : Number(process.env.DEFAULT_APP_PORT || 3000)
 const app = express()
-const allowedOrigins = new Set((process.env.CORS_ORIGINS || 'http://localhost:3000,http://127.0.0.1:3000,http://localhost:5173,http://127.0.0.1:5173,capacitor://localhost,https://localhost').split(',').map((origin) => origin.trim()).filter(Boolean))
+const allowedOrigins = new Set((process.env.CORS_ORIGINS || 'http://localhost:3000,http://127.0.0.1:3000,http://localhost:8080,http://127.0.0.1:8080,http://localhost:5173,http://127.0.0.1:5173,capacitor://localhost,https://localhost').split(',').map((origin) => origin.trim()).filter(Boolean))
 const stateKeys = ['cases', 'sessions', 'customFields', 'visibleColumns', 'savedQueries', 'caseTypes', 'courts', 'departments', 'workflowStages', 'reportOptions']
 const editableCaseKeys = new Set(['status', 'history', 'fileHolder', 'fileMovements'])
 
+function isAllowedOrigin(origin) {
+  if (!origin || allowedOrigins.has(origin)) return true
+  try {
+    const parsed = new URL(origin)
+    return parsed.hostname.endsWith('.run.app') || parsed.hostname.endsWith('.google.com')
+  } catch {
+    return false
+  }
+}
+
+app.set('trust proxy', 1)
 app.disable('x-powered-by')
-app.use(helmet({ crossOriginResourcePolicy: { policy: 'cross-origin' } }))
+app.use(helmet({
+  contentSecurityPolicy: false,
+  frameguard: false,
+  crossOriginOpenerPolicy: false,
+  crossOriginEmbedderPolicy: false,
+  crossOriginResourcePolicy: false,
+  originAgentCluster: false,
+  hsts: false,
+  referrerPolicy: { policy: 'strict-origin-when-cross-origin' },
+}))
 app.use(cors({
   origin(origin, callback) {
-    if (!origin || allowedOrigins.has(origin)) return callback(null, true)
+    if (isAllowedOrigin(origin)) return callback(null, true)
     return callback(null, false)
   },
   methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
   allowedHeaders: ['Authorization', 'Content-Type'],
 }))
-app.use(express.json({ limit: '8mb' }))
+app.use(express.json({ limit: '12mb' }))
+let realtimeHub = null
 
 const loginLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
-  limit: 20,
+  limit: 30,
   standardHeaders: 'draft-8',
   legacyHeaders: false,
   message: { error: 'محاولات دخول كثيرة. حاول بعد قليل.' },
@@ -43,25 +87,10 @@ function sendError(response, status, message, code) {
 }
 
 async function requireAuth(request, response, next) {
-  expireOldSessions()
+  await expireOldSessions()
   const authorization = request.get('authorization') || ''
   const token = authorization.replace(/^Bearer\s+/, '').trim()
   if (!token) return sendError(response, 401, 'يلزم تسجيل الدخول', 'AUTH_REQUIRED')
-
-  try {
-    const decoded = await adminAuth.verifyIdToken(token)
-    const user = await findOrCreateFirebaseUser({
-      uid: decoded.uid,
-      email: decoded.email,
-      name: decoded.name,
-    })
-    if (!user.active) return sendError(response, 403, 'تم تعطيل هذا الحساب.', 'ACCOUNT_DISABLED')
-    request.user = user
-    request.sessionHash = hashToken(token)
-    return next()
-  } catch (_e) {
-    // Continue to session verification
-  }
 
   const user = await findSession(hashToken(token))
   if (!user) return sendError(response, 401, 'انتهت الجلسة. سجّل الدخول مجدداً.', 'SESSION_EXPIRED')
@@ -176,36 +205,11 @@ app.post('/api/auth/login', loginLimiter, async (request, response) => {
   }
 })
 
-app.post('/api/auth/google', loginLimiter, async (request, response) => {
-  const { idToken } = request.body ?? {}
-  if (!idToken || typeof idToken !== 'string') {
-    return sendError(response, 400, 'رمز التحقق غير صالح.')
-  }
-  try {
-    const decoded = await adminAuth.verifyIdToken(idToken)
-    const user = await findOrCreateFirebaseUser({
-      uid: decoded.uid,
-      email: decoded.email,
-      name: decoded.name,
-    })
-    if (!user.active) return sendError(response, 403, 'تم تعطيل هذا الحساب.')
-    const ws = await getWorkspaceState()
-    return response.json({
-      token: idToken,
-      user,
-      ...ws,
-    })
-  } catch (error) {
-    console.error('Google auth error:', error)
-    return sendError(response, 401, 'تعذر التحقق من تسجيل الدخول بحساب Google.')
-  }
-})
-
 app.get('/api/auth/me', requireAuth, (request, response) => response.json({ user: request.user }))
 
-app.post('/api/auth/logout', requireAuth, (request, response) => {
-  deleteSession(request.sessionHash)
-  recordAudit(request.user.id, 'auth.logout', 'session')
+app.post('/api/auth/logout', requireAuth, async (request, response) => {
+  await deleteSession(request.sessionHash)
+  await recordAudit(request.user.id, 'auth.logout', 'session')
   return response.status(204).end()
 })
 
@@ -340,6 +344,25 @@ app.put('/api/state', requireAuth, async (request, response) => {
 
   try {
     const result = await replaceWorkspaceState(state, expectedVersion, request.user.id)
+    const summary = summarizeWorkspaceMutation(current.state, state, request.user.username)
+    const syncedNotice = await createSyncedNotification({
+      recipientId: null,
+      senderId: request.user.id,
+      senderName: request.user.username,
+      category: 'workspace',
+      title: summary.title,
+      body: summary.body,
+      caseId: summary.caseId,
+    }).catch(() => null)
+    realtimeHub?.broadcastWorkspaceUpdate({
+      version: result.version,
+      actorId: request.user.id,
+      actorName: request.user.username,
+      summary,
+    })
+    if (syncedNotice) {
+      realtimeHub?.broadcastNotification(syncedNotice)
+    }
     return response.json(result)
   } catch (error) {
     if (error.code === 'VERSION_CONFLICT') {
@@ -350,19 +373,215 @@ app.put('/api/state', requireAuth, async (request, response) => {
   }
 })
 
+app.delete('/api/cases/:id', requireAuth, async (request, response) => {
+  if (!request.user.permissions?.deleteCase) {
+    return sendError(response, 403, 'لا تملك صلاحية حذف القضايا.', 'FORBIDDEN')
+  }
+  try {
+    const result = await deleteCaseCascade(request.params.id, request.user.id)
+    const summary = {
+      title: `حذف القضية · ${result.deletedCaseId}`,
+      body: `قام ${request.user.username} بحذف القضية والسجلات المرتبطة بها`,
+      caseId: null,
+    }
+    const syncedNotice = await createSyncedNotification({
+      recipientId: null,
+      senderId: request.user.id,
+      senderName: request.user.username,
+      category: 'workspace',
+      title: summary.title,
+      body: summary.body,
+    }).catch(() => null)
+    realtimeHub?.broadcastWorkspaceUpdate({
+      version: result.version,
+      actorId: request.user.id,
+      actorName: request.user.username,
+      summary,
+    })
+    if (syncedNotice) {
+      realtimeHub?.broadcastNotification(syncedNotice)
+    }
+    return response.json(result)
+  } catch (error) {
+    return sendError(response, error.status || 500, error.message, error.code)
+  }
+})
+
+app.get('/api/chat/users', requireAuth, async (_request, response) => {
+  try {
+    const onlineSet = new Set(realtimeHub?.getOnlineUserIds() || [])
+    const users = await listChatDirectoryUsers()
+    return response.json({
+      users: users.map((user) => ({
+        ...user,
+        online: onlineSet.has(String(user.id)),
+      })),
+    })
+  } catch (error) {
+    return sendError(response, 500, error.message)
+  }
+})
+
+app.get('/api/chat/messages', requireAuth, async (request, response) => {
+  try {
+    const roomType = request.query.roomType === 'private' ? 'private' : 'public'
+    const peerId = request.query.peerId ? String(request.query.peerId) : null
+    const messages = await listChatMessages({
+      userId: request.user.id,
+      roomType,
+      peerId,
+    })
+    return response.json({ messages })
+  } catch (error) {
+    return sendError(response, 500, error.message)
+  }
+})
+
+app.post('/api/chat/attachments', requireAuth, async (request, response) => {
+  try {
+    const { fileName, mimeType, dataBase64 } = request.body ?? {}
+    if (typeof fileName !== 'string' || typeof dataBase64 !== 'string' || !dataBase64.trim()) {
+      return sendError(response, 400, 'بيانات الملف المرفق غير صالحة.')
+    }
+    const cleanBase64 = dataBase64.replace(/^data:[^;]+;base64,/, '').trim()
+    if (!/^[A-Za-z0-9+/=]+$/.test(cleanBase64)) {
+      return sendError(response, 400, 'تنسيق الملف المرفق غير مدعوم.')
+    }
+    const buffer = Buffer.from(cleanBase64, 'base64')
+    if (buffer.length === 0 || buffer.length > MAX_CHAT_ATTACHMENT_BYTES) {
+      return sendError(response, 413, 'يجب ألا يتجاوز حجم الملف أو الصورة 5 ميجابايت.')
+    }
+    const attachment = await saveChatAttachment({
+      uploaderId: request.user.id,
+      fileName,
+      mimeType,
+      sizeBytes: buffer.length,
+      dataBase64: cleanBase64,
+    })
+    return response.status(201).json({ attachment })
+  } catch (error) {
+    return sendError(response, error.status || 500, error.message)
+  }
+})
+
+app.get('/api/chat/attachments/:id', requireAuth, async (request, response) => {
+  try {
+    const attachment = await getChatAttachmentForUser(request.params.id, request.user.id)
+    if (attachment === null) return sendError(response, 404, 'المرفق غير موجود.', 'NOT_FOUND')
+    if (attachment === false) return sendError(response, 403, 'لا تملك صلاحية عرض هذا المرفق.', 'FORBIDDEN')
+
+    const buffer = Buffer.from(attachment.dataBase64, 'base64')
+    const safeImage = attachment.isImage && isSafeImageMime(attachment.mimeType)
+    const encodedName = encodeURIComponent(attachment.fileName || 'attachment')
+    response.setHeader('X-Content-Type-Options', 'nosniff')
+    response.setHeader('Content-Type', safeImage ? attachment.mimeType : 'application/octet-stream')
+    response.setHeader(
+      'Content-Disposition',
+      `${safeImage ? 'inline' : 'attachment'}; filename*=UTF-8''${encodedName}`,
+    )
+    response.setHeader('Cache-Control', 'private, max-age=3600')
+    return response.send(buffer)
+  } catch (error) {
+    return sendError(response, 500, error.message)
+  }
+})
+
+app.post('/api/chat/messages', requireAuth, async (request, response) => {
+  try {
+    const { roomType, recipientId, body, attachmentIds } = request.body ?? {}
+    const message = await createChatMessage({
+      sender: request.user,
+      roomType: roomType === 'private' ? 'private' : 'public',
+      recipientId,
+      body,
+      attachmentIds,
+    })
+    realtimeHub?.broadcastChatMessage(message)
+
+    const attachmentsCount = message.attachments?.length || 0
+    const previewText = message.body
+      ? message.body.slice(0, 120)
+      : attachmentsCount > 0
+        ? (message.attachments.every((a) => a.isImage) ? `أرسل ${attachmentsCount > 1 ? 'صوراً' : 'صورة'}` : `أرسل ملفاً مرفقاً`)
+        : ''
+
+    const notification = await createSyncedNotification({
+      recipientId: message.roomType === 'private' ? message.recipientId : null,
+      senderId: request.user.id,
+      senderName: request.user.username,
+      category: message.roomType === 'private' ? 'chat_private' : 'chat_public',
+      title: message.roomType === 'private'
+        ? `رسالة خاصة من ${request.user.username}`
+        : `دردشة عامة · ${request.user.username}`,
+      body: previewText,
+      chatRoomType: message.roomType,
+      chatPeerId: message.roomType === 'private' ? request.user.id : null,
+    }).catch(() => null)
+
+    if (notification) {
+      realtimeHub?.broadcastNotification(notification)
+    }
+
+    return response.status(201).json({ message })
+  } catch (error) {
+    return sendError(response, error.status || 500, error.message)
+  }
+})
+
+app.get('/api/notifications', requireAuth, async (request, response) => {
+  try {
+    const notifications = await listSyncedNotificationsForUser(request.user.id)
+    return response.json({ notifications })
+  } catch (error) {
+    return sendError(response, 500, error.message)
+  }
+})
+
+app.post('/api/notifications/:id/read', requireAuth, async (request, response) => {
+  try {
+    const ok = await markSyncedNotificationRead(request.params.id, request.user.id)
+    if (!ok) return sendError(response, 404, 'التنبيه غير موجود.', 'NOT_FOUND')
+    realtimeHub?.sendToUser(request.user.id, {
+      type: 'notification:read',
+      notificationId: request.params.id,
+    })
+    return response.json({ ok: true })
+  } catch (error) {
+    return sendError(response, 500, error.message)
+  }
+})
+
+app.post('/api/notifications/read-all', requireAuth, async (request, response) => {
+  try {
+    const readIds = await markAllSyncedNotificationsRead(request.user.id)
+    realtimeHub?.sendToUser(request.user.id, {
+      type: 'notification:read-all',
+      readIds,
+    })
+    return response.json({ ok: true, readIds })
+  } catch (error) {
+    return sendError(response, 500, error.message)
+  }
+})
+
 const isProduction = process.env.NODE_ENV === 'production'
 
 if (isProduction && existsSync(resolve(distDir, 'index.html'))) {
   app.use(express.static(distDir, { index: false, maxAge: '1h' }))
   app.use((request, response, next) => {
     if (request.originalUrl.startsWith('/api/')) return next()
+    response.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate')
     return response.sendFile(resolve(distDir, 'index.html'))
   })
 } else {
   const { createServer: createViteServer } = await import('vite')
   const { readFileSync } = await import('node:fs')
   const vite = await createViteServer({
-    server: { middlewareMode: true },
+    server: {
+      middlewareMode: true,
+      hmr: false,
+      allowedHosts: true,
+    },
     appType: 'custom',
   })
   app.use(vite.middlewares)
@@ -371,7 +590,10 @@ if (isProduction && existsSync(resolve(distDir, 'index.html'))) {
     try {
       let template = readFileSync(resolve(rootDir, 'index.html'), 'utf-8')
       template = await vite.transformIndexHtml(request.originalUrl, template)
-      response.status(200).set({ 'Content-Type': 'text/html' }).end(template)
+      response.status(200).set({
+        'Content-Type': 'text/html; charset=utf-8',
+        'Cache-Control': 'no-store, no-cache, must-revalidate',
+      }).end(template)
     } catch (error) {
       vite.ssrFixStacktrace(error)
       next(error)
@@ -389,10 +611,12 @@ app.use((error, _request, response, _next) => {
 const server = app.listen(port, '0.0.0.0', () => {
   console.log(`Court API listening on http://0.0.0.0:${port}`)
 })
+realtimeHub = createRealtimeHub(server)
 
 function shutdown() {
-  server.close(() => {
-    db.close()
+  realtimeHub?.close()
+  server.close(async () => {
+    await closePool().catch(() => {})
     process.exit(0)
   })
 }

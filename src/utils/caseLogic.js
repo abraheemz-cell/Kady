@@ -1,10 +1,11 @@
-import { formatDate, formatDateTime, getLastMonths, getTodayIso, shiftDateIso } from './dateUtils.js'
+import { formatDate, formatDateTime, formatHijriDate, getLastMonths, getTodayIso, shiftDateIso } from './dateUtils.js'
 
 export const PAGE_TITLES = {
   dashboard: 'القائمة الرئيسية',
   cases: 'سجل القضايا',
   sessions: 'جدول الجلسات',
   locations: 'حركة الملفات',
+  chat: 'الدردشة والتواصل',
   reports: 'التقارير والإحصاءات',
   settings: 'لوحة التحكم',
 }
@@ -247,13 +248,14 @@ export function filterAndSortLocations(cases = [], { holderFilter = 'الكل', 
 
 export function buildCasesCsv(cases = []) {
   const rows = [
-    ['رقم القضية', 'الموضوع', 'النوع', 'المحكمة', 'الحالة', 'موعد الجلسة', 'حائز الملف', 'آخر نقل للملف'],
+    ['رقم القضية', 'الموضوع', 'النوع', 'المحكمة', 'الحالة', 'تاريخ القيد (هجري)', 'موعد الجلسة', 'حائز الملف', 'آخر نقل للملف'],
     ...cases.map((item) => [
       item.id,
       item.subject,
       item.type,
       item.court,
       item.status,
+      formatHijriDate(item.registeredAt),
       item.session || 'غير محدد',
       item.fileHolder || 'أمين السر',
       formatDateTime(item.fileMovements?.[0]?.movedAt),
@@ -452,7 +454,7 @@ export function getCaseFieldValue(item, field) {
   if (field === 'درجة التقاضي') return item.level || 'ابتدائية'
   if (field === 'الأولوية') return item.priority || 'عادي'
   if (field === 'الحالة') return item.status || '—'
-  if (field === 'تاريخ القيد') return formatDate(item.registeredAt)
+  if (field === 'تاريخ القيد') return formatHijriDate(item.registeredAt)
   if (field === 'الجلسة القادمة') return formatDate(item.session)
   if (field === 'حائز الملف') return item.fileHolder || (item.status === 'للحكم' ? 'القاضي' : 'أمين السر')
   if (field === 'آخر نقل للملف') return formatDateTime(item.fileMovements?.[0]?.movedAt)
@@ -615,3 +617,30 @@ export function applyCaseSaveToWorkspace({
   }
 }
 
+export function deleteCaseFromWorkspace({ cases = [], sessions = [], caseId } = {}) {
+  const targetId = String(caseId || '').trim()
+  const removedCase = cases.find((item) => item?.id === targetId) || null
+  if (!removedCase) {
+    return {
+      ok: false,
+      error: 'القضية غير موجودة',
+      cases,
+      sessions,
+      removedCase: null,
+      removedSessionIds: [],
+    }
+  }
+
+  const removedSessionIds = sessions
+    .filter((session) => session?.caseId === targetId)
+    .map((session) => session.id)
+    .filter(Boolean)
+
+  return {
+    ok: true,
+    cases: cases.filter((item) => item?.id !== targetId),
+    sessions: sessions.filter((session) => session?.caseId !== targetId),
+    removedCase,
+    removedSessionIds,
+  }
+}

@@ -1,5 +1,6 @@
 import { drizzle } from 'drizzle-orm/node-postgres'
 import pg from 'pg'
+import { isTransientPgError } from '../utils/dbRetry.js'
 import * as schema from './schema.ts'
 
 const { Pool } = pg
@@ -17,11 +18,16 @@ export const createPool = () => {
       password: process.env.SQL_PASSWORD,
       database: process.env.SQL_DB_NAME,
       max: 10,
+      idleTimeoutMillis: 10000,
+      allowExitOnIdle: true,
+      keepAlive: true,
+      keepAliveInitialDelayMillis: 10000,
       connectionTimeoutMillis: 15000,
     })
 
     global._postgresPool.on('error', (err) => {
-      console.error('Unexpected error on idle SQL pool client:', err)
+      if (isTransientPgError(err)) return
+      console.error('Unexpected SQL pool error:', err?.message || err)
     })
   }
   return global._postgresPool
@@ -29,3 +35,10 @@ export const createPool = () => {
 
 const pool = createPool()
 export const db = drizzle(pool, { schema })
+
+export async function closePool() {
+  if (global._postgresPool) {
+    await global._postgresPool.end()
+    global._postgresPool = undefined
+  }
+}

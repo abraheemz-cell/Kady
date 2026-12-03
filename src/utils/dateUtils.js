@@ -113,3 +113,103 @@ export function getLastMonths(count = 6, now = new Date()) {
     return { yearMonth, label }
   })
 }
+
+export const HIJRI_MONTHS = [
+  'محرم',
+  'صفر',
+  'ربيع الأول',
+  'ربيع الآخر',
+  'جمادى الأولى',
+  'جمادى الآخرة',
+  'رجب',
+  'شعبان',
+  'رمضان',
+  'شوال',
+  'ذو القعدة',
+  'ذو الحجة',
+]
+
+function resolveLocalCalendarDate(value) {
+  if (!value) return null
+  if (value instanceof Date) {
+    if (Number.isNaN(value.getTime())) return null
+    return new Date(value.getFullYear(), value.getMonth(), value.getDate(), 12, 0, 0)
+  }
+  const parsedIso = parseLocalDate(String(value))
+  if (parsedIso) return parsedIso
+  const fallback = new Date(value)
+  if (Number.isNaN(fallback.getTime())) return null
+  return new Date(fallback.getFullYear(), fallback.getMonth(), fallback.getDate(), 12, 0, 0)
+}
+
+export function getHijriParts(value) {
+  const date = resolveLocalCalendarDate(value)
+  if (!date) return null
+  const parts = new Intl.DateTimeFormat('en-u-ca-islamic-umalqura-nu-latn', {
+    day: 'numeric',
+    month: 'numeric',
+    year: 'numeric',
+  }).formatToParts(date)
+  const year = Number.parseInt(parts.find((part) => part.type === 'year')?.value || '', 10)
+  const month = Number.parseInt(parts.find((part) => part.type === 'month')?.value || '', 10)
+  const day = Number.parseInt(parts.find((part) => part.type === 'day')?.value || '', 10)
+  if (!year || !month || !day) return null
+  return { year, month, day }
+}
+
+function compareHijriTuples(a, b) {
+  if (a.year !== b.year) return a.year - b.year
+  if (a.month !== b.month) return a.month - b.month
+  return a.day - b.day
+}
+
+export function hijriToGregorianIso(hijriYear, hijriMonth, hijriDay) {
+  const year = Math.min(1500, Math.max(1300, Number.parseInt(hijriYear, 10) || 1448))
+  const month = Math.min(12, Math.max(1, Number.parseInt(hijriMonth, 10) || 1))
+  const requestedDay = Math.min(30, Math.max(1, Number.parseInt(hijriDay, 10) || 1))
+
+  const epochUtc = Date.UTC(622, 6, 19)
+  const approxDaysFromEpoch = Math.round(((year - 1) * 354.367) + ((month - 1) * 29.53) + (requestedDay - 1))
+  let candidate = new Date(epochUtc + (approxDaysFromEpoch * 86400000))
+  candidate = new Date(candidate.getUTCFullYear(), candidate.getUTCMonth(), candidate.getUTCDate(), 12, 0, 0)
+
+  const target = { year, month, day: requestedDay }
+  for (let step = 0; step < 30; step += 1) {
+    const current = getHijriParts(candidate)
+    if (!current) break
+    const diff = compareHijriTuples(target, current)
+    if (diff === 0) return getTodayIso(candidate)
+
+    const approxDayDelta = ((target.year - current.year) * 354) + ((target.month - current.month) * 29) + (target.day - current.day)
+    const jump = approxDayDelta === 0 ? (diff > 0 ? 1 : -1) : Math.max(-35, Math.min(35, approxDayDelta))
+    candidate = new Date(candidate.getFullYear(), candidate.getMonth(), candidate.getDate() + jump, 12, 0, 0)
+
+    const afterJump = getHijriParts(candidate)
+    if (requestedDay === 30 && afterJump && (afterJump.year > year || (afterJump.year === year && afterJump.month > month))) {
+      const prevDay = new Date(candidate.getFullYear(), candidate.getMonth(), candidate.getDate() - 1, 12, 0, 0)
+      const prevParts = getHijriParts(prevDay)
+      if (prevParts && prevParts.year === year && prevParts.month === month && prevParts.day === 29) {
+        return getTodayIso(prevDay)
+      }
+    }
+  }
+
+  return getTodayIso(candidate)
+}
+
+export function getHijriDaysInMonth(hijriYear, hijriMonth) {
+  const iso = hijriToGregorianIso(hijriYear, hijriMonth, 30)
+  const parts = getHijriParts(iso)
+  return parts?.day === 30 ? 30 : 29
+}
+
+export function formatHijriDate(value) {
+  const date = resolveLocalCalendarDate(value)
+  if (!date) return 'غير محدد'
+  return new Intl.DateTimeFormat('ar-YE-u-ca-islamic-umalqura-nu-latn', {
+    day: 'numeric',
+    month: 'long',
+    year: 'numeric',
+  }).format(date)
+}
+

@@ -34,7 +34,7 @@ export const caseRecords = pgTable('case_records', {
 
 export const hearings = pgTable('hearings', {
   sessionId: text('session_id').primaryKey(),
-  caseId: text('case_id').notNull(),
+  caseId: text('case_id').notNull().references(() => caseRecords.caseId, { onDelete: 'cascade' }),
   sessionDate: text('session_date').notNull(),
   sessionTime: text('session_time').notNull().default('09:00'),
   status: text('status').notNull().default('قادمة'),
@@ -51,3 +51,58 @@ export const auditLog = pgTable('audit_log', {
   detailsJson: text('details_json').notNull().default('{}'),
   createdAt: timestamp('created_at').defaultNow(),
 })
+
+export const authSessions = pgTable('auth_sessions', {
+  tokenHash: text('token_hash').primaryKey(),
+  userId: integer('user_id').notNull(),
+  expiresAt: text('expires_at').notNull(),
+  createdAt: timestamp('created_at').defaultNow(),
+})
+
+export const chatMessages = pgTable('chat_messages', {
+  id: text('id').primaryKey(),
+  roomType: text('room_type').notNull().default('public'),
+  roomKey: text('room_key').notNull(),
+  senderId: integer('sender_id').notNull(),
+  senderUsername: text('sender_username').notNull(),
+  senderRole: text('sender_role').notNull().default('clerk'),
+  recipientId: integer('recipient_id'),
+  body: text('body').notNull().default(''),
+  attachmentsJson: text('attachments_json').notNull().default('[]'),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+})
+
+export const chatAttachments = pgTable('chat_attachments', {
+  id: text('id').primaryKey(),
+  messageId: text('message_id').references(() => chatMessages.id, { onDelete: 'cascade' }),
+  uploaderId: integer('uploader_id').notNull(),
+  fileName: text('file_name').notNull(),
+  mimeType: text('mime_type').notNull(),
+  sizeBytes: integer('size_bytes').notNull(),
+  isImage: boolean('is_image').notNull().default(false),
+  dataBase64: text('data_base64').notNull(),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+})
+
+export const userNotifications = pgTable('user_notifications', {
+  id: text('id').primaryKey(),
+  recipientId: integer('recipient_id'),
+  senderId: integer('sender_id'),
+  senderName: text('sender_name').notNull().default('النظام'),
+  category: text('category').notNull(),
+  title: text('title').notNull(),
+  body: text('body').notNull().default(''),
+  caseId: text('case_id'),
+  chatRoomType: text('chat_room_type'),
+  chatPeerId: integer('chat_peer_id'),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+})
+
+export const userNotificationReads = pgTable('user_notification_reads', {
+  readKey: text('read_key').primaryKey(),
+  notificationId: text('notification_id').notNull().references(() => userNotifications.id, { onDelete: 'cascade' }),
+  userId: integer('user_id').notNull(),
+  readAt: timestamp('read_at').defaultNow().notNull(),
+})
+
+

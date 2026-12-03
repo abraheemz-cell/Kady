@@ -3,6 +3,7 @@
   "appId": "1:34886983213:web:88b1ef8759f1fc1c00e2a4",
   "apiKey": "AIzaSyAN3esdkSWNT0mYnjT4J4ysj_rgVpDBTc4",
   "authDomain": "green-opus-xflln.firebaseapp.com",
+  "firestoreDatabaseId": "ai-studio-kad-7cbad935-a12b-473c-aef4-52d33e32a288",
   "storageBucket": "green-opus-xflln.firebasestorage.app",
   "messagingSenderId": "34886983213",
   "measurementId": "",

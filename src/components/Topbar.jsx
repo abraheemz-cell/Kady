@@ -22,6 +22,7 @@ export function Topbar({
   onMarkAlertRead,
   onMarkAllAlertsRead,
   onSelectAlertCase,
+  onSelectChatNotification,
   pwaInstall,
   onNotify,
   roleLabel,
@@ -146,6 +147,7 @@ export function Topbar({
           onMarkAlertRead={onMarkAlertRead}
           onMarkAllRead={onMarkAllAlertsRead}
           onSelectAlertCase={onSelectAlertCase}
+          onSelectChatNotification={onSelectChatNotification}
           pwaInstall={pwaInstall}
           onNotify={onNotify}
         />

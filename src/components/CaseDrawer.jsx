@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { Activity, ArrowLeft, Check, FileText, Gavel, Pencil, ShieldCheck, Trash2, UserRound, X } from 'lucide-react'
-import { formatDate, formatDateTime, formatNumber } from '../utils/dateUtils.js'
+import { formatDate, formatDateTime, formatHijriDate, formatNumber } from '../utils/dateUtils.js'
 
 export function CaseDrawer({
   item,
@@ -101,7 +101,7 @@ export function CaseDrawer({
 
         {confirmDelete && canDeleteCase && (
           <div className="drawer-delete-banner" role="alert">
-            <span>هل تريد حذف هذه القضية وجميع الجلسات المرتبطة بها؟</span>
+            <span>هل تريد حذف هذه القضية وجميع السجلات المرتبطة بها (الجلسات، سجل التنقلات، والأحداث)؟</span>
             <div>
               <button type="button" className="button-plain" onClick={() => setConfirmDelete(false)}>إلغاء</button>
               <button type="button" className="button-danger" onClick={() => onDelete(item.id)}>حذف نهائي</button>
@@ -155,7 +155,7 @@ export function CaseDrawer({
             </div>
             <div className="detail-grid">
               <div><span>المحكمة</span><strong>{item.court}</strong></div>
-              <div><span>تاريخ القيد</span><strong className="tabular-nums">{formatDate(item.registeredAt)}</strong></div>
+              <div><span>تاريخ القيد</span><strong className="tabular-nums">{formatHijriDate(item.registeredAt)}</strong></div>
               <div><span>المدعي</span><strong>{item.plaintiff}</strong></div>
               <div><span>المدعى عليه</span><strong>{item.defendant}</strong></div>
               <div><span>الدائرة</span><strong>{item.room}</strong></div>

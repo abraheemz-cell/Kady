@@ -8,6 +8,9 @@ export const DEFAULT_NOTIFICATION_PREFS = {
   notifyJudgments: true,
   notifyUrgent: true,
   notifyUpdates: true,
+  notifyPublicChat: true,
+  notifyPrivateChat: true,
+  notifyWorkspaceSync: true,
   vibrate: true,
 }
 
@@ -23,6 +26,9 @@ export function normalizeNotificationPrefs(raw) {
     notifyJudgments: typeof raw.notifyJudgments === 'boolean' ? raw.notifyJudgments : DEFAULT_NOTIFICATION_PREFS.notifyJudgments,
     notifyUrgent: typeof raw.notifyUrgent === 'boolean' ? raw.notifyUrgent : DEFAULT_NOTIFICATION_PREFS.notifyUrgent,
     notifyUpdates: typeof raw.notifyUpdates === 'boolean' ? raw.notifyUpdates : DEFAULT_NOTIFICATION_PREFS.notifyUpdates,
+    notifyPublicChat: typeof raw.notifyPublicChat === 'boolean' ? raw.notifyPublicChat : DEFAULT_NOTIFICATION_PREFS.notifyPublicChat,
+    notifyPrivateChat: typeof raw.notifyPrivateChat === 'boolean' ? raw.notifyPrivateChat : DEFAULT_NOTIFICATION_PREFS.notifyPrivateChat,
+    notifyWorkspaceSync: typeof raw.notifyWorkspaceSync === 'boolean' ? raw.notifyWorkspaceSync : DEFAULT_NOTIFICATION_PREFS.notifyWorkspaceSync,
     vibrate: typeof raw.vibrate === 'boolean' ? raw.vibrate : DEFAULT_NOTIFICATION_PREFS.vibrate,
   }
 }
@@ -135,14 +141,88 @@ export function diffNewAlertTriggers(alreadyPushedIds = [], alerts = []) {
   return alerts.filter((alert) => !alert.read && !pushedSet.has(alert.id))
 }
 
+export function pruneDeletedCaseAlertIds(alertIds = [], caseId = '', removedSessionIds = []) {
+  const targetCaseId = String(caseId || '')
+  const sessionIds = Array.isArray(removedSessionIds) ? removedSessionIds.filter(Boolean) : []
+  if (!Array.isArray(alertIds) || alertIds.length === 0) return []
+  return alertIds.filter((id) => {
+    const value = String(id || '')
+    if (targetCaseId && (value === `judgment-${targetCaseId}` || value.startsWith(`urgent-${targetCaseId}-`))) {
+      return false
+    }
+    for (const sessionId of sessionIds) {
+      if (value.startsWith(`session-today-${sessionId}-`) || value.startsWith(`session-upcoming-${sessionId}-`)) {
+        return false
+      }
+    }
+    return true
+  })
+}
+
+export function isSyncedNotificationEnabled(notification, rawPrefs = DEFAULT_NOTIFICATION_PREFS) {
+  if (!notification) return false
+  const prefs = normalizeNotificationPrefs(rawPrefs)
+  if (notification.category === 'chat_public') return prefs.notifyPublicChat
+  if (notification.category === 'chat_private') return prefs.notifyPrivateChat
+  if (notification.category === 'workspace') return prefs.notifyWorkspaceSync
+  return true
+}
+
+export function mergeSyncedAndCourtAlerts(
+  courtAlerts = [],
+  syncedNotifications = [],
+  rawPrefs = DEFAULT_NOTIFICATION_PREFS,
+) {
+  const prefs = normalizeNotificationPrefs(rawPrefs)
+  const mappedSynced = (Array.isArray(syncedNotifications) ? syncedNotifications : [])
+    .filter((item) => isSyncedNotificationEnabled(item, prefs))
+    .map((item) => ({
+      id: item.id,
+      source: 'synced',
+      category: item.category,
+      type: item.category === 'chat_private'
+        ? 'chat-private'
+        : item.category === 'chat_public'
+          ? 'chat-public'
+          : 'workspace',
+      priority: item.category === 'chat_private' ? 'high' : 'medium',
+      title: item.title,
+      detail: item.body || item.senderName || '',
+      caseId: item.caseId || '',
+      chatRoomType: item.chatRoomType || null,
+      chatPeerId: item.chatPeerId || null,
+      senderName: item.senderName || '',
+      createdAt: item.createdAt || '',
+      read: Boolean(item.read),
+    }))
+
+  const combined = [...mappedSynced, ...(Array.isArray(courtAlerts) ? courtAlerts : [])]
+  const priorityRank = { high: 0, medium: 1, low: 2 }
+  combined.sort((a, b) => {
+    if (a.read !== b.read) return a.read ? 1 : -1
+    if (a.source === 'synced' && b.source === 'synced') {
+      return String(b.createdAt || '').localeCompare(String(a.createdAt || ''))
+    }
+    if (a.source === 'synced' && b.source !== 'synced') return -1
+    if (a.source !== 'synced' && b.source === 'synced') return 1
+    const rankDiff = (priorityRank[a.priority] ?? 2) - (priorityRank[b.priority] ?? 2)
+    if (rankDiff !== 0) return rankDiff
+    return String(a.date || '').localeCompare(String(b.date || ''))
+  })
+
+  return combined.slice(0, 40)
+}
+
 export function formatSystemNotificationPayload(alert) {
   return {
     id: alert.id,
     numericId: hashAlertNumericId(alert.id),
     title: `نظام القضايا · ${alert.title}`,
-    body: alert.detail || 'تحديث مهم في سجل المحكمة',
+    body: alert.detail || alert.body || 'تحديث مهم في سجل المحكمة',
     tag: alert.id,
     caseId: alert.caseId || '',
+    chatRoomType: alert.chatRoomType || '',
+    chatPeerId: alert.chatPeerId ? String(alert.chatPeerId) : '',
   }
 }
 

@@ -9,13 +9,21 @@ self.addEventListener('activate', (event) => {
 self.addEventListener('notificationclick', (event) => {
   event.notification.close()
   const caseId = event.notification?.data?.caseId || ''
-  const targetUrl = caseId ? `/?caseId=${encodeURIComponent(caseId)}` : '/'
+  const chatRoomType = event.notification?.data?.chatRoomType || ''
+  const chatPeerId = event.notification?.data?.chatPeerId || ''
+
+  const params = new URLSearchParams()
+  if (caseId) params.set('caseId', caseId)
+  if (chatRoomType) params.set('chatRoom', chatRoomType)
+  if (chatPeerId) params.set('chatPeerId', chatPeerId)
+  const query = params.toString()
+  const targetUrl = query ? `/?${query}` : '/'
 
   event.waitUntil(
     self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clientList) => {
       for (const client of clientList) {
         if ('focus' in client) {
-          client.postMessage({ type: 'OPEN_CASE', caseId })
+          client.postMessage({ type: 'OPEN_NOTIFICATION', caseId, chatRoomType, chatPeerId })
           return client.focus()
         }
       }

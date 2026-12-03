@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { ArrowUpDown, ChevronDown, ChevronLeft, ChevronRight, FileText, MoreHorizontal, Pencil, Plus, RotateCcw, Search, SlidersHorizontal } from 'lucide-react'
 import { paginateItems } from '../utils/caseLogic.js'
-import { formatDate, formatDateTime, formatNumber } from '../utils/dateUtils.js'
+import { formatDate, formatDateTime, formatHijriDate, formatNumber } from '../utils/dateUtils.js'
 
 const PAGE_SIZE = 10
 
@@ -75,7 +75,7 @@ export function CasesPage({
       )
     }
     if (column === 'الجلسة القادمة') return <td key={column} className="tabular-nums">{formatDate(item.session)}</td>
-    if (column === 'تاريخ القيد') return <td key={column} className="tabular-nums">{formatDate(item.registeredAt)}</td>
+    if (column === 'تاريخ القيد') return <td key={column} className="tabular-nums">{formatHijriDate(item.registeredAt)}</td>
     if (column === 'حائز الملف') {
       const holder = item.fileHolder || 'أمين السر'
       return (

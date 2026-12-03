@@ -9,6 +9,7 @@ import {
   computeDashboardMetrics,
   computeReportMetrics,
   createSampleWorkspaceData,
+  deleteCaseFromWorkspace,
   filterAndSortCases,
   generateNextCaseId,
   getCaseAlerts,
@@ -17,6 +18,7 @@ import {
   removeCustomFieldFromState,
   renameCustomFieldInState,
 } from './caseLogic.js'
+import { pruneDeletedCaseAlertIds } from './notifications.js'
 
 describe('caseLogic', () => {
   const fixedNow = new Date(2026, 11, 2, 10, 0, 0) // 2026-12-02
@@ -186,5 +188,35 @@ describe('caseLogic', () => {
     assert.equal(linkedSession.caseId, 'ق م 901/2026')
     assert.equal(linkedSession.subject, 'موضوع معدل بالكامل')
   })
-})
 
+  it('deletes a case along with all linked sessions and related alert IDs without affecting other cases', () => {
+    const cases = [
+      { id: 'ق م 201/2026', subject: 'قضية أولى', status: 'للحكم' },
+      { id: 'ق م 202/2026', subject: 'قضية ثانية', status: 'منظورة' },
+    ]
+    const sessions = [
+      { id: 's-1', caseId: 'ق م 201/2026', date: '2026-12-05', time: '09:00' },
+      { id: 's-2', caseId: 'ق م 201/2026', date: '2026-12-08', time: '10:30' },
+      { id: 's-3', caseId: 'ق م 202/2026', date: '2026-12-06', time: '11:00' },
+    ]
+    const result = deleteCaseFromWorkspace({ cases, sessions, caseId: 'ق م 201/2026' })
+    assert.equal(result.ok, true)
+    assert.deepEqual(result.cases.map((c) => c.id), ['ق م 202/2026'])
+    assert.deepEqual(result.sessions.map((s) => s.id), ['s-3'])
+    assert.deepEqual(result.removedSessionIds, ['s-1', 's-2'])
+
+    const alertIds = [
+      'judgment-ق م 201/2026',
+      'urgent-ق م 201/2026-للحكم',
+      'session-today-s-1-2026-12-05',
+      'session-upcoming-s-2-2026-12-08',
+      'session-upcoming-s-3-2026-12-06',
+      'judgment-ق م 202/2026',
+    ]
+    const remainingAlerts = pruneDeletedCaseAlertIds(alertIds, 'ق م 201/2026', result.removedSessionIds)
+    assert.deepEqual(remainingAlerts, [
+      'session-upcoming-s-3-2026-12-06',
+      'judgment-ق م 202/2026',
+    ])
+  })
+})
